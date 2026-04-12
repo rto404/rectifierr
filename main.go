@@ -19,6 +19,7 @@ type Config struct {
 	TargetProfile   string
 	TargetProfileId int
 	CronSchedule    string
+	RunOnStartup    string
 }
 
 type QualityProfile struct {
@@ -33,6 +34,11 @@ type Series struct {
 	SeriesType       string  `json:"seriesType"`
 	NextAiring       *string `json:"nextAiring"`
 	LastAired        *string `json:"lastAired"`
+}
+
+type WebhookPayload struct {
+	EventType string `json:"eventType"`
+	Series    Series `json:"series"`
 }
 
 type SeriesType string
@@ -186,14 +192,56 @@ func processSeries(s Series, config Config) {
 func executeJob(config Config) {
 	series, err := getSeries(config)
 	if err != nil {
-		fmt.Printf("Error fetching series: %v\n", err)
+		fmt.Printf("[ERROR]  Could no fetch series: %v\n", err)
 		return
 	}
 
-	fmt.Printf("Processing %d series...\n\n", len(series))
+	fmt.Printf("[LOG]    Processing %d series...\n\n", len(series))
 
 	for _, s := range series {
+		if s.QualityProfileId == config.TargetProfileId || config.TargetProfileId == -1 {
+			processSeries(s, config)
+		}
+	}
+	fmt.Printf("[LOG]    Finished processing %d series...\n\n", len(series))
+}
+
+func webhookHandler(config Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var payload WebhookPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			fmt.Printf("[WEBHOOK] Failed to decode payload: %v\n", err)
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		if payload.EventType == "Test" {
+			w.WriteHeader(http.StatusOK)
+			fmt.Printf("[WEBHOOK] Testing, webhook is working.\n")
+			return
+		}
+		if payload.EventType != "SeriesAdd" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		fmt.Printf("[WEBHOOK] Payload received: %+v\n", payload)
+		fmt.Printf("[WEBHOOK] Series ID: %d, Title: %s\n", payload.Series.ID, payload.Series.Title)
+		//time.Sleep(60 * time.Second)
+		s, err := getSeriesByID(payload.Series.ID, config)
+		if err != nil {
+			fmt.Printf("[WEBHOOK] Failed to fetch series %d: %v\n", payload.Series.ID, err)
+			http.Error(w, "Internal error", http.StatusInternalServerError)
+			return
+		}
+
 		processSeries(s, config)
+
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
@@ -204,67 +252,56 @@ func main() {
 		TargetProfile:   strings.ToLower(os.Getenv("TARGET_PROFILE")),
 		TargetProfileId: -1,
 		CronSchedule:    os.Getenv("EXECUTE_SCHEDULE"),
+		RunOnStartup:    os.Getenv("RUN_ON_STARTUP"),
+	}
+
+	if config.RunOnStartup == "" {
+		config.RunOnStartup = "true"
+	}
+	if config.CronSchedule == "" {
+		config.CronSchedule = "0 0 * * *"
 	}
 
 	if config.SonarrURL == "" || config.APIKey == "" {
-		fmt.Println("Missing SONARR_URL or SONARR_API_KEY")
+		fmt.Println("[ERROR]  Missing SONARR_URL or SONARR_API_KEY")
 		os.Exit(1)
 	}
 
 	if config.TargetProfile != "" {
 		profiles, err := getQualityProfiles(config)
 		if err != nil {
-			fmt.Printf("Error fetching profiles: %v\n", err)
-			return
+			fmt.Printf("[ERROR] Profile could not be fetched: %v\n", err)
+			os.Exit(1)
 		}
 
 		for _, p := range profiles {
 			if strings.ToLower(p.Name) == config.TargetProfile {
-				fmt.Printf("Profile '%s' has ID: %d\n", p.Name, p.ID)
+				fmt.Printf("[LOG]    Profile '%s' found with ID: %d\n", p.Name, p.ID)
 				config.TargetProfileId = p.ID
 			}
 		}
 		if config.TargetProfile != "" && config.TargetProfileId == -1 {
-			fmt.Println("Profile not found")
+			fmt.Println("[ERROR]  Provided profile does not exist.")
 			os.Exit(1)
 		}
 	}
 
-	series, err := getSeries(config)
-	if err != nil {
-		fmt.Printf("Error fetching series: %v\n", err)
-		return
-	}
-	for _, s := range series {
-		var lastAired time.Time
-		if s.LastAired != nil {
-			t, err := time.Parse(time.RFC3339, *s.LastAired)
-			if err != nil {
-				panic(err)
-			}
-			lastAired = t
+	go func() {
+		http.HandleFunc("/webhook", webhookHandler(config))
+		fmt.Println("Webhook listener started on :8080")
+		if err := http.ListenAndServe(":8080", nil); err != nil {
+			fmt.Printf("Webhook server error: %v\n", err)
 		}
+	}()
 
-		var timeSince time.Duration = time.Since(lastAired)
-
-		fmt.Println(s.ID, s.Title, lastAired, timeSince)
-	}
-
-	s, err := getSeriesByID(172, config)
-	if err != nil {
-		fmt.Printf("Something went wrong fetching single series: %v\n", err)
-		return
-	}
-
-	processSeries(s, config)
-	if config.CronSchedule == "" {
-		fmt.Println("Missing EXECUTE_SCHEDULE")
-		os.Exit(1)
+	if config.RunOnStartup == "true" {
+		executeJob(config)
 	}
 
 	c := cron.New()
 	c.AddFunc(config.CronSchedule, func() { // every hour
-		println("this is jsut temp, ignore for now")
+		fmt.Println("[Log]    Starting job accordding to cron schedule.")
+		executeJob(config)
 	})
 	c.Start()
 
