@@ -1,309 +1,220 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
-	"time"
 
 	"github.com/robfig/cron/v3"
 )
 
 type Config struct {
-	SonarrURL       string
-	APIKey          string
-	TargetProfile   string
-	TargetProfileId int
-	CronSchedule    string
-	RunOnStartup    string
+	SonarrURL         string
+	APIKey            string
+	TargetProfile     string
+	TargetProfileId   int
+	CronSchedule      string
+	AudioLanguages    string
+	LogMaxMB          int
+	NextAiringDays    int
+	LastAiredDays     int
+	MediaPath         string
+	MediaPathEditable bool
+	RootFolders       []string
 }
 
-type QualityProfile struct {
-	ID   int    `json:"id"`
-	Name string `json:"name"`
-}
+var config Config
 
-type Series struct {
-	ID               int     `json:"id"`
-	Title            string  `json:"title"`
-	QualityProfileId int     `json:"qualityProfileId"`
-	SeriesType       string  `json:"seriesType"`
-	NextAiring       *string `json:"nextAiring"`
-	LastAired        *string `json:"lastAired"`
-}
-
-type WebhookPayload struct {
-	EventType string `json:"eventType"`
-	Series    Series `json:"series"`
-}
-
-type SeriesType string
-
-const (
-	Anime    SeriesType = "anime"
-	Standard SeriesType = "standard"
+// webPort (PORT) is the only always-runtime env value; everything else
+// (Sonarr URL, API key, target profile, cron schedule, media path) lives in
+// rectifierr.conf under configDir.
+var (
+	webPort string // PORT
+	croner  *cron.Cron
 )
 
-func doRequest(method string, url string, apikey string, payload any) ([]byte, error) {
-	var body io.Reader
-	if payload != nil {
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("Failed to marshal payload: %w", err)
-		}
-		body = bytes.NewReader(data)
+// configDir holds rectifierr.conf. It defaults to the OS user-config dir joined
+// with "rectifierr" (Linux ~/.config/rectifierr, Windows %AppData%\rectifierr);
+// the CONFIG_PATH env overrides it (the Docker image sets CONFIG_PATH=/data).
+// The log file location is independent (LOG_FILE; per-platform defaults), so
+// logs don't live in the config directory on standalone systems.
+var configDir string
+
+const defaultCronSchedule = "0 6 * * *"
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
-
-	req, err := http.NewRequest(method, url, body)
-	if err != nil {
-		return nil, fmt.Errorf("Failed to create request: %w", err)
-	}
-
-	req.Header.Set("X-Api-key", apikey)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("Request failed: %w", err)
-	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Unexpected status code: %d", resp.StatusCode)
-	}
-
-	return io.ReadAll(resp.Body)
+	return def
 }
 
-func getQualityProfiles(config Config) ([]QualityProfile, error) {
-	data, err := doRequest("GET", config.SonarrURL+"/api/v3/qualityprofile", config.APIKey, nil)
-	if err != nil {
-		return nil, err
+// defaultConfigDir returns the per-platform user config directory. CONFIG_PATH
+// is honored by main() before this is consulted.
+func defaultConfigDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = "."
 	}
-
-	var profiles []QualityProfile
-	return profiles, json.Unmarshal(data, &profiles)
+	return filepath.Join(base, "rectifierr")
 }
 
-func getSeries(config Config) ([]Series, error) {
-	data, err := doRequest("GET", config.SonarrURL+"/api/v3/series", config.APIKey, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	var series []Series
-	return series, json.Unmarshal(data, &series)
-}
-
-func getSeriesByID(id int, config Config) (Series, error) {
-	data, err := doRequest("GET", fmt.Sprintf("%s/api/v3/series/%d", config.SonarrURL, id), config.APIKey, nil)
-	if err != nil {
-		return Series{}, fmt.Errorf("failed to fetch series %d: %w", id, err)
-	}
-
-	var series Series
-	if err := json.Unmarshal(data, &series); err != nil {
-		return Series{}, fmt.Errorf("failed to unmarshal series %d: %w", id, err)
-	}
-
-	return series, nil
-}
-
-func updateSeriesType(id int, newType SeriesType, config Config) error {
-	data, err := doRequest("GET", fmt.Sprintf("%s/api/v3/series/%d", config.SonarrURL, id), config.APIKey, nil)
-	if err != nil {
-		return fmt.Errorf("Fetch series %d: %w", id, err)
-	}
-
-	var full map[string]any
-	if err := json.Unmarshal(data, &full); err != nil {
-		return fmt.Errorf("Unmarshal series %d: %w", id, err)
-	}
-
-	full["seriesType"] = newType
-
-	_, err = doRequest("PUT", fmt.Sprintf("%s/api/v3/series/%d", config.SonarrURL, id), config.APIKey, full)
-	return err
-}
-
-func processSeries(s Series, config Config) {
-
-	now := time.Now()
-	inOneWeek := now.Add(7 * 24 * time.Hour)
-	oneMonthAgo := now.Add(-30 * 24 * time.Hour)
-
-	if s.NextAiring != nil {
-		nextAiring, err := time.Parse(time.RFC3339, *s.NextAiring)
-		if err != nil {
-			fmt.Printf("[ERROR]  %s - failed to parse date: %v\n", s.Title, err)
-			return
+// defaultLogFilePath returns a per-platform log location that is *not* the
+// config directory: Linux $XDG_STATE_HOME|~/.local/state/rectifierr, macOS
+// ~/Library/Logs/rectifierr, Windows %LOCALAPPDATA%\rectifierr (falling back to
+// the config dir). LOG_FILE is honored by main() before this is consulted.
+func defaultLogFilePath() string {
+	switch runtime.GOOS {
+	case "linux":
+		if v := os.Getenv("XDG_STATE_HOME"); v != "" {
+			return filepath.Join(v, "rectifierr", "rectifierr.log")
 		}
-
-		if nextAiring.After(now) && nextAiring.Before(inOneWeek) {
-			if s.SeriesType == string(Anime) {
-				fmt.Printf("[SKIP]   %s - series type already anime\n", s.Title)
-				return
-			}
-			if err := updateSeriesType(s.ID, Anime, config); err != nil {
-				fmt.Printf("[ERROR]  %s - %v\n", s.Title, err)
-				return
-			}
-			fmt.Printf("[UPDATE] %s - set type to anime (next airing: %s)\n", s.Title, nextAiring.Format("02 Jan, 2006"))
-			return
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".local", "state", "rectifierr", "rectifierr.log")
+		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Logs", "rectifierr", "rectifierr.log")
+		}
+	default:
+		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+			return filepath.Join(v, "rectifierr", "rectifierr.log")
 		}
 	}
-	if s.LastAired != nil {
-		lastAired, err := time.Parse(time.RFC3339, *s.LastAired)
-		if err != nil {
-			fmt.Printf("[ERROR]  %s - failed to parse date: %v\n", s.Title, err)
-			return
-		}
-
-		if lastAired.Before(oneMonthAgo) {
-			if s.SeriesType == string(Standard) {
-				fmt.Printf("[SKIP]   %s - series type already standard\n", s.Title)
-				return
-			}
-			if err := updateSeriesType(s.ID, Standard, config); err != nil {
-				fmt.Printf("[ERROR]  %s - %v\n", s.Title, err)
-				return
-			}
-			fmt.Printf("[UPDATE] %s - set type to standard (no next airing)\n", s.Title)
-		} else {
-			if s.SeriesType == string(Anime) {
-				fmt.Printf("[SKIP]   %s - series type already anime\n", s.Title)
-				return
-			}
-			if err := updateSeriesType(s.ID, Anime, config); err != nil {
-				fmt.Printf("[ERROR]  %s - %v\n", s.Title, err)
-				return
-			}
-			fmt.Printf("[UPDATE] %s - set type to anime (recently ended)\n", s.Title)
-			return
-		}
-	}
-}
-
-func executeJob(config Config) {
-	series, err := getSeries(config)
-	if err != nil {
-		fmt.Printf("[ERROR]  Could no fetch series: %v\n", err)
-		return
-	}
-
-	fmt.Printf("[LOG]    Processing %d series...\n\n", len(series))
-
-	for _, s := range series {
-		if s.QualityProfileId == config.TargetProfileId || config.TargetProfileId == -1 {
-			processSeries(s, config)
-		}
-	}
-	fmt.Printf("[LOG]    Finished processing %d series...\n\n", len(series))
-}
-
-func webhookHandler(config Config) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		var payload WebhookPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			fmt.Printf("[WEBHOOK] Failed to decode payload: %v\n", err)
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		if payload.EventType == "Test" {
-			w.WriteHeader(http.StatusOK)
-			fmt.Printf("[WEBHOOK] Testing, webhook is working.\n")
-			return
-		}
-		if payload.EventType != "SeriesAdd" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		fmt.Printf("[WEBHOOK] Payload received: %+v\n", payload)
-		fmt.Printf("[WEBHOOK] Series ID: %d, Title: %s\n", payload.Series.ID, payload.Series.Title)
-		//time.Sleep(60 * time.Second)
-		s, err := getSeriesByID(payload.Series.ID, config)
-		if err != nil {
-			fmt.Printf("[WEBHOOK] Failed to fetch series %d: %v\n", payload.Series.ID, err)
-			http.Error(w, "Internal error", http.StatusInternalServerError)
-			return
-		}
-
-		processSeries(s, config)
-
-		w.WriteHeader(http.StatusOK)
-	}
+	return filepath.Join(configDir, "rectifierr.log")
 }
 
 func main() {
-	config := Config{
-		SonarrURL:       os.Getenv("SONARR_URL"),
-		APIKey:          os.Getenv("SONARR_API_KEY"),
-		TargetProfile:   strings.ToLower(os.Getenv("TARGET_PROFILE")),
-		TargetProfileId: -1,
-		CronSchedule:    os.Getenv("EXECUTE_SCHEDULE"),
-		RunOnStartup:    os.Getenv("RUN_ON_STARTUP"),
+	webPort = envOr("PORT", "8080")
+	configDir = envOr("CONFIG_PATH", defaultConfigDir())
+	logFilePath := envOr("LOG_FILE", defaultLogFilePath())
+
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		logf("SYSTEM", tagError, "Could not create config directory %s: %v", configDir, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(logFilePath), 0755); err != nil {
+		logf("SYSTEM", tagError, "Could not create log directory %s: %v", filepath.Dir(logFilePath), err)
 	}
 
-	if config.RunOnStartup == "" {
-		config.RunOnStartup = "true"
-	}
-	if config.CronSchedule == "" {
-		config.CronSchedule = "0 0 * * *"
-	}
-
-	if config.SonarrURL == "" || config.APIKey == "" {
-		fmt.Println("[ERROR]  Missing SONARR_URL or SONARR_API_KEY")
-		os.Exit(1)
-	}
-
-	if config.TargetProfile != "" {
-		profiles, err := getQualityProfiles(config)
-		if err != nil {
-			fmt.Printf("[ERROR] Profile could not be fetched: %v\n", err)
-			os.Exit(1)
+	// Load settings before opening the log file so the configured rotation cap
+	// applies from the first write (and to an oversized file at startup).
+	var hadConfig = true
+	var hadReadErr error
+	switch err := loadSettings(); {
+	case err == nil:
+		// loaded
+	case os.IsNotExist(err):
+		hadConfig = false
+		if werr := writeSettings(defaultSettings()); werr != nil {
+			logf("SYSTEM", tagError, "Could not create default config: %v", werr)
 		}
-
-		for _, p := range profiles {
-			if strings.ToLower(p.Name) == config.TargetProfile {
-				fmt.Printf("[LOG]    Profile '%s' found with ID: %d\n", p.Name, p.ID)
-				config.TargetProfileId = p.ID
-			}
-		}
-		if config.TargetProfile != "" && config.TargetProfileId == -1 {
-			fmt.Println("[ERROR]  Provided profile does not exist.")
-			os.Exit(1)
-		}
+	default:
+		hadConfig = false
+		hadReadErr = err
 	}
+
+	initLogFile(logFilePath)
+	loadLogHistory(logFilePath)
+
+	switch {
+	case hadReadErr != nil:
+		logf("SYSTEM", tagLog, "Could not read config at %s: %v (check it in the UI).", configFilePath(), hadReadErr)
+	case !hadConfig:
+		logf("SYSTEM", tagLog, "Created default config at %s.", configFilePath())
+	default:
+		logf("SYSTEM", tagLog, "Loaded settings from %s.", configFilePath())
+	}
+
+	startAudioScanner()
 
 	go func() {
-		http.HandleFunc("/webhook", webhookHandler(config))
-		fmt.Println("Webhook listener started on :8080")
-		if err := http.ListenAndServe(":8080", nil); err != nil {
-			fmt.Printf("Webhook server error: %v\n", err)
+		http.HandleFunc("/webhook", webhookHandler)
+		http.HandleFunc("/", indexHandler)
+		http.HandleFunc("/api/logs", logsHandler)
+		http.HandleFunc("/api/job", jobHandler)
+		http.HandleFunc("/api/scan-files", scanFilesHandler)
+		http.HandleFunc("/api/settings", settingsHandler)
+		http.HandleFunc("/api/settings/apply", applySettingsHandler)
+		logf("SYSTEM", tagLog, "Web UI and webhook listener started on :%s", webPort)
+		if err := http.ListenAndServe(":"+webPort, nil); err != nil {
+			logf("SYSTEM", tagError, "Web server error: %v", err)
 		}
 	}()
 
-	if config.RunOnStartup == "true" {
-		executeJob(config)
-	}
-
-	c := cron.New()
-	c.AddFunc(config.CronSchedule, func() { // every hour
-		fmt.Println("[Log]    Starting job accordding to cron schedule.")
-		executeJob(config)
-	})
-	c.Start()
+	restartCron()
 
 	select {}
+}
+
+// restartCron tears down the previous cron scheduler and recreates it with the
+// current config (defaults to daily at 6 AM). Safe to call at any time.
+func restartCron() {
+	if croner != nil {
+		croner.Stop()
+		croner = nil
+	}
+	schedule := config.CronSchedule
+	if schedule == "" {
+		schedule = defaultCronSchedule
+	}
+	croner = cron.New()
+	if _, err := croner.AddFunc(schedule, func() {
+		logf("SERIES", tagLog, "Starting job according to cron schedule.")
+		runJob()
+	}); err != nil {
+		logf("SYSTEM", tagError, "Invalid cron schedule %q: %v", schedule, err)
+	}
+	croner.Start()
+	logf("SYSTEM", tagLog, "Cron scheduled with %q.", schedule)
+}
+
+// resolveLocalPath translates a Sonarr-reported path onto the configured local
+// media folder (config.MediaPath). It strips Sonarr's actual root folder (from
+// /api/v3/rootfolder) so the user's mounted media folder — the directory holding
+// the series folders — is used directly regardless of how Sonarr's paths look.
+// When no root matches, or none are known, only the top-level directory is
+// swapped (old behavior). With no media path configured the path is unchanged.
+func resolveLocalPath(src string) string {
+	if src == "" {
+		return src
+	}
+	local := config.MediaPath
+	if local == "" {
+		return src
+	}
+	cleaned := filepath.Clean(src)
+	rel := ""
+	matched := false
+	for _, root := range config.RootFolders {
+		r := filepath.Clean(root)
+		switch {
+		case cleaned == r:
+			matched = true
+		case strings.HasPrefix(cleaned, r+string(filepath.Separator)):
+			rel = strings.TrimPrefix(cleaned, r+string(filepath.Separator))
+			matched = true
+		}
+		if matched {
+			break
+		}
+	}
+	if !matched {
+		rel = strings.TrimPrefix(cleaned, sonarrRoot(cleaned))
+		rel = strings.TrimPrefix(rel, string(filepath.Separator))
+	}
+	return filepath.Join(local, rel)
+}
+
+// sonarrRoot returns the top-level directory (Sonarr root folder) of an
+// absolute path, e.g. "/tv" from "/tv/Show/Season 1/x.mkv".
+func sonarrRoot(p string) string {
+	cleaned := filepath.Clean(p)
+	rest := strings.TrimPrefix(cleaned, string(filepath.Separator))
+	idx := strings.Index(rest, string(filepath.Separator))
+	if idx == -1 {
+		return cleaned
+	}
+	return filepath.Join(string(filepath.Separator), rest[:idx])
 }

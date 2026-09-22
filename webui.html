@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rectifierr</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #111418;
+    color: #d0d6dd;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    background: #1a1f26;
+    border-bottom: 1px solid #2a323c;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  h1 { font-size: 16px; margin: 0 12px 0 0; }
+  .spacer { flex: 1; }
+  button {
+    background: #2f81f7;
+    border: none;
+    color: #fff;
+    font-family: inherit;
+    padding: 6px 14px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  button:disabled { background: #4b5563; cursor: default; }
+  button.ghost { background: transparent; border: 1px solid #3a434f; }
+  select {
+    background: #1a1f26;
+    color: #d0d6dd;
+    border: 1px solid #2a323c;
+    border-radius: 4px;
+    padding: 5px 8px;
+    font-family: inherit;
+  }
+  #status { color: #8b98a5; font-size: 13px; }
+  #logs {
+    margin: 0;
+    padding: 12px 16px;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    height: calc(100vh - 72px);
+    overflow-y: auto;
+  }
+  .line-log { color: #d0d6dd; }
+  .line-skip { color: #8a959e; }
+  .line-warning { color: #e3b341; }
+  .line-update { color: #7ee787; }
+  .line-error { color: #ff7b72; }
+  .line-webhook { color: #79c0ff; }
+
+  /* Settings modal */
+  .overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.6);
+    z-index: 20;
+    align-items: center;
+    justify-content: center;
+  }
+  .overlay.open { display: flex; }
+  .modal {
+    background: #1a1f26;
+    border: 1px solid #2a323c;
+    border-radius: 8px;
+    padding: 24px;
+    width: min(480px, 92vw);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .modal h2 { margin: 0; font-size: 16px; }
+  .modal label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    color: #8b98a5;
+  }
+  .modal input {
+    background: #111418;
+    color: #d0d6dd;
+    border: 1px solid #2a323c;
+    border-radius: 4px;
+    padding: 7px 10px;
+    font-family: inherit;
+  }
+  .modal .row { display: flex; gap: 8px; justify-content: flex-end; }
+  .modal .hint { font-size: 12px; color: #8b98a5; }
+  .modal .save { background: #238636; }
+  .modal .load { background: #2f81f7; }
+  #btn-bottom {
+    display: none;
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 20px;
+    z-index: 5;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+  }
+  button.mini { padding: 4px 8px; font-size: 12px; }
+
+  /* Collapsible task blocks: a highlighted summary line, no indentation */
+  .block { margin: 0; }
+  .block-head {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    cursor: pointer;
+    user-select: none;
+    background: #202733;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .block-head:hover { background: #293142; }
+  .fold-arrow { color: #8b98a5; width: 14px; flex: none; text-align: center; }
+  .block-summary { color: #b6c2cf; }
+  .block-body { border-left: none; margin-left: 0; padding-left: 0; }
+  .block.collapsed .block-body { display: none; }
+  .line-footer { color: #6e7681; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Rectifierr</h1>
+  <button id="btn-scan">Scan Series</button>
+  <button id="btn-scan-files">Scan Files</button>
+  <span id="status"></span>
+  <select id="cat">
+    <option value="all">Category: All</option>
+    <option value="SERIES">Series</option>
+    <option value="MKV">MKV</option>
+    <option value="WEBHOOK">Webhook</option>
+    <option value="SYSTEM">System</option>
+  </select>
+  <select id="tag">
+    <option value="all">Tag: All</option>
+    <option value="LOG">Log</option>
+    <option value="SKIP">Skip</option>
+    <option value="UPDATE">Update</option>
+    <option value="WARNING">Warning</option>
+    <option value="ERROR">Error</option>
+    <option value="WEBHOOK">Webhook</option>
+  </select>
+  <button class="ghost mini" id="btn-col-all">Collapse All</button>
+  <button class="ghost mini" id="btn-exp-all">Expand All</button>
+  <div class="spacer"></div>
+  <button class="ghost" id="btn-settings">Settings</button>
+</header>
+
+<pre id="logs">Loading...</pre>
+<button id="btn-bottom">Scroll to bottom</button>
+
+<div class="overlay" id="settings-overlay">
+  <div class="modal">
+    <h2>Settings</h2>
+    <div id="media-path-wrap">
+      <label>Media path (local folder containing the series)
+        <input id="set-media-path" placeholder="/media" autocomplete="off">
+      </label>
+    </div>
+    <label>Sonarr URL
+      <input id="set-url" placeholder="http://sonarr:8989" autocomplete="off">
+    </label>
+    <label>Sonarr API Key
+      <input id="set-key" placeholder="..." autocomplete="off">
+    </label>
+    <label>Target Profile (blank = all series)
+      <input id="set-profile" placeholder="HD-1080p" autocomplete="off">
+    </label>
+    <label>Cron schedule
+      <input id="set-cron" placeholder="0 6 * * *" autocomplete="off">
+    </label>
+    <label>Preferred audio languages (comma-separated)
+      <input id="set-audio-langs" placeholder="jpn, jap, ja, jp, japanese, jajp, ja_jp, 日本語, 日本" autocomplete="off">
+    </label>
+    <label>Max log file size (MB)
+      <input id="set-log-mb" type="number" min="1" placeholder="5" autocomplete="off">
+    </label>
+    <label>Series type: days until next airing to keep as anime
+      <input id="set-next-airing" type="number" min="1" placeholder="7" autocomplete="off">
+    </label>
+    <label>Series type: days since last aired to switch to standard
+      <input id="set-last-aired" type="number" min="1" placeholder="30" autocomplete="off">
+    </label>
+    <div class="hint">Config dir: standalone uses the OS user-config dir (~/.config/rectifierr on Linux); the Docker image defaults to /data (CONFIG_PATH).</div>
+    <div class="hint">Save persists rectifierr.conf and applies it immediately; Load re-reads the file.</div>
+    <div class="row">
+      <button class="ghost" id="btn-cancel">Cancel</button>
+      <button class="load" id="btn-load">Load Config</button>
+      <button class="save" id="btn-save">Save &amp; Apply</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  let lastSeq = 0;
+  let entries = [];
+  const logsEl = document.getElementById('logs');
+  const btnBottom = document.getElementById('btn-bottom');
+
+  // stuck: user is at (or near) the bottom, so auto-follow new lines.
+  // pending: new lines arrived while scrolled up -> show the button.
+  let stuck = true;
+  let pending = false;
+
+  function atBottom() {
+    return logsEl.scrollHeight - logsEl.scrollTop - logsEl.clientHeight < 24;
+  }
+
+  function updateBottomButton() {
+    btnBottom.style.display = pending ? 'block' : 'none';
+  }
+
+  function scrollToBottom() {
+    logsEl.scrollTop = logsEl.scrollHeight;
+    stuck = true;
+    pending = false;
+    updateBottomButton();
+  }
+
+  logsEl.addEventListener('scroll', () => {
+    if (atBottom()) {
+      stuck = true;
+    } else if (stuck) {
+      stuck = false;
+    }
+    if (atBottom()) {
+      pending = false;
+      updateBottomButton();
+    }
+  });
+
+  btnBottom.addEventListener('click', scrollToBottom);
+
+  // --- Collapsible task blocks ---
+  // `override` forces the default for every block (null = default rule);
+  // `state` caches the per-block collapsed decision once computed.
+  let override = null;
+  const state = new Map();
+  let historyMax = 0;
+  let firstLoad = true;
+
+  function defaultCollapsed(headerSeq) {
+    if (override !== null) return override;
+    return !firstLoad && headerSeq <= historyMax;
+  }
+
+  function isCollapsed(block) {
+    if (state.has(block.id)) return state.get(block.id);
+    const c = defaultCollapsed(block.header.seq);
+    state.set(block.id, c);
+    return c;
+  }
+
+  function toggleBlock(block) {
+    state.set(block.id, !isCollapsed(block));
+    render();
+  }
+
+  function collectBlockIds() {
+    const ids = [];
+    (function walk(items) {
+      for (const n of items) {
+        if (n.type === 'block') {
+          ids.push(n.id);
+          walk(n.body);
+        }
+      }
+    })(lastItems);
+    return ids;
+  }
+
+  function setAllCollapsed(collapsed) {
+    override = collapsed;
+    for (const id of collectBlockIds()) state.set(id, collapsed);
+    render();
+  }
+
+  // Client-side grouping: a line whose message matches a known task-start
+  // pattern opens a collapsible block; the matching end pattern closes it as the
+  // footer. No server-side markers involved.
+  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking \d+ series\.\.\.)$/;
+  const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.)$/;
+
+  function buildTree(entries) {
+    const root = [];
+    const stack = [];
+    for (const e of entries) {
+      if (START_PAT.test(e.message)) {
+        // The start line stays a normal log line; the fold block wraps only the
+        // body between start and end.
+        const parent = () => (stack.length ? stack[stack.length - 1].body : root);
+        parent().push({ type: 'line', e });
+        const b = { type: 'block', id: 'b' + e.seq, header: e, body: [] };
+        parent().push(b);
+        stack.push(b);
+      } else if (END_PAT.test(e.message) && stack.length) {
+        stack.pop();
+        const parent = () => (stack.length ? stack[stack.length - 1].body : root);
+        parent().push({ type: 'line', e });
+      } else {
+        const parent = stack.length ? stack[stack.length - 1].body : root;
+        parent.push({ type: 'line', e });
+      }
+    }
+    return { root };
+  }
+
+  function lineClass(tag) {
+    return 'line-' + (tag === 'ERROR' ? 'error' : tag === 'UPDATE' ? 'update' : tag === 'WARNING' ? 'warning' : tag === 'SKIP' ? 'skip' : tag === 'WEBHOOK' ? 'webhook' : 'log');
+  }
+
+  function lineNode(e) {
+    const div = document.createElement('div');
+    div.className = lineClass(e.tag);
+    div.textContent = e.message;
+    return div;
+  }
+
+  // What the batch is (from the start-line message).
+  function blockLabel(header) {
+    const m = header.message;
+    if (/Full library scan/.test(m)) {
+      const n = (m.match(/checking (\d+) series/) || [])[1];
+      return 'File scan' + (n ? ' (' + n + ' series)' : '');
+    }
+    if (/Processing \d+ series/.test(m)) {
+      const n = (m.match(/Processing (\d+) series/) || [])[1];
+      return 'Series scan' + (n ? ' (' + n + ' series)' : '');
+    }
+    return 'Task';
+  }
+
+  // "x updated, x skipped, x errors" summary of the collapsed body.
+  function blockSummary(block) {
+    const counts = {};
+    for (const c of block.body) {
+      if (c.type === 'line') counts[c.e.tag] = (counts[c.e.tag] || 0) + 1;
+    }
+    const parts = [];
+    if (counts['UPDATE']) parts.push(counts['UPDATE'] + ' updated');
+    if (counts['SKIP']) parts.push(counts['SKIP'] + ' skipped');
+    if (counts['WARNING']) parts.push(counts['WARNING'] + ' warnings');
+    if (counts['ERROR']) parts.push(counts['ERROR'] + ' errors');
+    const label = blockLabel(block.header);
+    return parts.length ? label + ' \u2014 ' + parts.join(', ') : label;
+  }
+
+  function blockNode(block) {
+    const wrap = document.createElement('div');
+    wrap.className = 'block';
+    if (isCollapsed(block)) wrap.classList.add('collapsed');
+
+    const head = document.createElement('div');
+    head.className = 'block-head';
+    const arrow = document.createElement('span');
+    arrow.className = 'fold-arrow';
+    arrow.textContent = isCollapsed(block) ? '\u25B8' : '\u25BE';  // ▸ / ▾
+    const summary = document.createElement('span');
+    summary.className = 'block-summary';
+    summary.textContent = blockSummary(block);
+    head.append(arrow, summary);
+    head.addEventListener('click', () => toggleBlock(block));
+
+    const body = document.createElement('div');
+    body.className = 'block-body';
+    for (const child of block.body) body.appendChild(buildNode(child));
+
+    wrap.append(head, body);
+    return wrap;
+  }
+
+  function buildNode(node) {
+    return node.type === 'block' ? blockNode(node) : lineNode(node.e);
+  }
+
+  let lastItems = [];
+
+  function render() {
+    const cat = document.getElementById('cat').value;
+    const tag = document.getElementById('tag').value;
+    const el = logsEl;
+    el.innerHTML = '';
+    const shown = entries.filter(e =>
+      (cat === 'all' || e.category === cat) &&
+      (tag === 'all' || e.tag === tag)
+    );
+    if (shown.length === 0) {
+      el.textContent = '(no logs)';
+      lastItems = [];
+      return;
+    }
+    const tree = buildTree(shown);
+    lastItems = tree.root;
+    const frag = document.createDocumentFragment();
+    for (const node of tree.root) frag.appendChild(buildNode(node));
+    el.appendChild(frag);
+    if (stuck) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch('/api/logs?after=' + lastSeq);
+      const data = await res.json();
+      let added = false;
+      for (const e of data) {
+        if (e.seq > lastSeq) lastSeq = e.seq;
+        entries.push(e);
+        added = true;
+      }
+      if (entries.length > 2000) entries = entries.slice(-2000);
+      if (firstLoad && entries.length > 0) {
+        historyMax = lastSeq;
+        firstLoad = false;
+      }
+      if (added && !stuck) {
+        pending = true;
+        updateBottomButton();
+      }
+      render();
+    } catch (err) {
+      document.getElementById('logs').textContent = 'Cannot reach backend: ' + err;
+    }
+  }
+
+  async function run(app) {
+    const btn = document.getElementById(app.btnId);
+    const status = document.getElementById('status');
+    btn.disabled = true;
+    status.textContent = 'Starting...';
+    try {
+      const res = await fetch(app.url, { method: 'POST' });
+      const data = await res.json();
+      status.textContent = res.ok ? 'Scan started.' : (data.error || 'Failed.');
+    } catch (err) {
+      status.textContent = 'Failed to start scan.';
+    } finally {
+      setTimeout(() => { btn.disabled = false; status.textContent = ''; }, 1500);
+    }
+  }
+
+  async function openSettings() {
+    try {
+      const res = await fetch('/api/settings');
+      const s = await res.json();
+      document.getElementById('set-media-path').value = s.mediaPath || '';
+      document.getElementById('media-path-wrap').style.display = (s.mediaPathEditable === undefined || s.mediaPathEditable) ? '' : 'none';
+      document.getElementById('set-url').value = s.sonarrUrl || '';
+      document.getElementById('set-key').value = s.apiKey || '';
+      document.getElementById('set-profile').value = s.targetProfile || '';
+      document.getElementById('set-cron').value = s.cronSchedule || '0 6 * * *';
+      document.getElementById('set-audio-langs').value = s.audioLanguages || 'jpn, jap, ja, jp, japanese, jajp, ja_jp, 日本語, 日本';
+      document.getElementById('set-log-mb').value = s.maxLogFileMb || 5;
+      document.getElementById('set-next-airing').value = s.nextAiringDays || 7;
+      document.getElementById('set-last-aired').value = s.lastAiredDays || 30;
+    } catch (err) { /* ignore */ }
+    document.getElementById('settings-overlay').classList.add('open');
+  }
+  function closeSettings() {
+    document.getElementById('settings-overlay').classList.remove('open');
+  }
+
+  function currentForm() {
+    return {
+      mediaPath: document.getElementById('set-media-path').value,
+      mediaPathEditable: true,
+      sonarrUrl: document.getElementById('set-url').value,
+      apiKey: document.getElementById('set-key').value,
+      targetProfile: document.getElementById('set-profile').value,
+      cronSchedule: document.getElementById('set-cron').value || '0 6 * * *',
+      audioLanguages: document.getElementById('set-audio-langs').value,
+      maxLogFileMb: parseInt(document.getElementById('set-log-mb').value, 10) || 5,
+      nextAiringDays: parseInt(document.getElementById('set-next-airing').value, 10) || 7,
+      lastAiredDays: parseInt(document.getElementById('set-last-aired').value, 10) || 30
+    };
+  }
+
+  async function saveSettings() {
+    const status = document.getElementById('status');
+    status.textContent = 'Saving...';
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(currentForm())
+      });
+      status.textContent = res.ok ? 'Saved and applied.' : 'Save failed.';
+    } catch (err) {
+      status.textContent = 'Save failed.';
+    }
+  }
+
+  async function loadConfig() {
+    const status = document.getElementById('status');
+    status.textContent = 'Loading...';
+    try {
+      const res = await fetch('/api/settings/apply', { method: 'POST' });
+      status.textContent = res.ok ? 'Config loaded.' : 'Load failed.';
+      if (res.ok) closeSettings();
+    } catch (err) {
+      status.textContent = 'Load failed.';
+    }
+  }
+
+  document.getElementById('btn-scan').addEventListener('click', () => run({ btnId: 'btn-scan', url: '/api/job' }));
+  document.getElementById('btn-scan-files').addEventListener('click', () => run({ btnId: 'btn-scan-files', url: '/api/scan-files' }));
+  document.getElementById('btn-settings').addEventListener('click', openSettings);
+  document.getElementById('btn-cancel').addEventListener('click', closeSettings);
+  document.getElementById('btn-save').addEventListener('click', saveSettings);
+  document.getElementById('btn-load').addEventListener('click', loadConfig);
+  document.getElementById('cat').addEventListener('change', render);
+  document.getElementById('tag').addEventListener('change', render);
+  document.getElementById('btn-col-all').addEventListener('click', () => setAllCollapsed(true));
+  document.getElementById('btn-exp-all').addEventListener('click', () => setAllCollapsed(false));
+  setInterval(poll, 2000);
+  poll();
+</script>
+</body>
+</html>

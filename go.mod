@@ -1,4 +1,4 @@
-module rectifiarr
+module rectifierr
 
 go 1.22.12
 

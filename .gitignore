@@ -1,2 +1,11 @@
 bin/
 test.go
+rectifierr
+rectifierr.conf
+rectifierr.log
+rectifierr.log.*
+*.log
+*.mkv
+*.mp4
+*.avi
+*:Zone.Identifier
