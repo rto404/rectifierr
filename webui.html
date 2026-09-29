@@ -251,10 +251,21 @@
   // --- Collapsible task blocks ---
   // `override` forces the default for every block (null = default rule);
   // `state` caches the per-block collapsed decision once computed.
+  // Block ids are `b<start-seq>` so they stay stable across polls/live updates.
   let override = null;
   const state = new Map();
   let historyMax = 0;
   let firstLoad = true;
+
+  // Max visible body lines per collapsible segment. Counts/summaries still use
+  // the full (untruncated) body. The global 2000-entry buffer is unchanged.
+  const MAX_BLOCK_LINES = 200;
+  // START headers ever seen client-side, so a block whose START has been
+  // evicted from the 2000-entry buffer (huge file scan) can still render its
+  // collapse tab live. Pruned to recent entries only.
+  const headerCache = new Map();
+  // START entries seen but not yet closed by an END (live/in-progress scans).
+  let pendingStarts = [];
 
   function defaultCollapsed(headerSeq) {
     if (override !== null) return override;
@@ -279,7 +290,7 @@
       for (const n of items) {
         if (n.type === 'block') {
           ids.push(n.id);
-          walk(n.body);
+          walk(n.fullBody || n.body || []);
         }
       }
     })(lastItems);
@@ -298,27 +309,133 @@
   const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking \d+ series\.\.\.)$/;
   const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.)$/;
 
-  function buildTree(entries) {
+  function matchesFilter(e, cat, tag) {
+    return (cat === 'all' || e.category === cat) &&
+      (tag === 'all' || e.tag === tag);
+  }
+
+  // Build a header usable for blockLabel() when the real START line is gone
+  // (evicted from the 2000-entry buffer before this client saw it).
+  function synthesizeHeaderFromEnd(endEntry) {
+    const m = endEntry.message;
+    let msg = m;
+    const fin = m.match(/Finished processing (\d+) series/);
+    if (fin) msg = 'Processing ' + fin[1] + ' series...';
+    return {
+      seq: endEntry.seq,
+      category: endEntry.category,
+      tag: endEntry.tag,
+      message: msg,
+      time: endEntry.time,
+      synthetic: true,
+    };
+  }
+
+  // Client-side grouping over the FULL (unfiltered) buffer so Category/Tag
+  // filters can never destroy the collapse tabs: START/END detection always
+  // runs unfiltered, the filter only decides which body lines (and whether the
+  // START footer lines) are displayed. Per-block bodies are capped at
+  // MAX_BLOCK_LINES display lines; summaries count the full body.
+  function buildTree(allEntries, cat, tag) {
     const root = [];
     const stack = [];
-    for (const e of entries) {
-      if (START_PAT.test(e.message)) {
-        // The start line stays a normal log line; the fold block wraps only the
-        // body between start and end.
-        const parent = () => (stack.length ? stack[stack.length - 1].body : root);
-        parent().push({ type: 'line', e });
-        const b = { type: 'block', id: 'b' + e.seq, header: e, body: [] };
-        parent().push(b);
-        stack.push(b);
-      } else if (END_PAT.test(e.message) && stack.length) {
-        stack.pop();
-        const parent = () => (stack.length ? stack[stack.length - 1].body : root);
-        parent().push({ type: 'line', e });
-      } else {
-        const parent = stack.length ? stack[stack.length - 1].body : root;
-        parent.push({ type: 'line', e });
+    const usedHeaders = new Set();
+    const curBody = () => (stack.length ? stack[stack.length - 1].body : root);
+
+    // Re-open scans whose START was evicted from the buffer but which are
+    // still in progress (seen live, not yet closed). Their tab stays alive and
+    // new lines keep appending to them in real time.
+    if (allEntries.length && pendingStarts.length) {
+      const firstSeq = allEntries[0].seq;
+      const present = new Set(allEntries.map(e => e.seq));
+      for (const ps of pendingStarts) {
+        if (ps.seq < firstSeq && !present.has(ps.seq) && !usedHeaders.has(ps.seq)) {
+          const b = {
+            type: 'block', id: 'b' + ps.seq, header: ps, body: [],
+            startEntry: ps, startVisible: false, evictedStart: true,
+          };
+          curBody().push(b);
+          stack.push(b);
+          usedHeaders.add(ps.seq);
+        }
       }
     }
+
+    for (const e of allEntries) {
+      if (START_PAT.test(e.message)) {
+        if (!headerCache.has(e.seq)) {
+          headerCache.set(e.seq, e);
+          if (headerCache.size > 50) {
+            const oldest = Math.min(...headerCache.keys());
+            headerCache.delete(oldest);
+          }
+        }
+        const b = {
+          type: 'block', id: 'b' + e.seq, header: e, body: [],
+          startEntry: e, startVisible: matchesFilter(e, cat, tag),
+        };
+        curBody().push(b);
+        stack.push(b);
+        usedHeaders.add(e.seq);
+      } else if (END_PAT.test(e.message)) {
+        if (stack.length) {
+          const closed = stack.pop();
+          closed.endEntry = e;
+          closed.endVisible = matchesFilter(e, cat, tag);
+          // This END line renders as a footer sibling after the block.
+          const parent = () => (stack.length ? stack[stack.length - 1].body : root);
+          if (closed.endVisible) parent().push({ type: 'line', e, endOf: closed.id });
+        } else {
+          // Orphan END: its START was evicted from the 2000-entry buffer.
+          // Recover the tab only from a still-open (pending) START — never
+          // from an old closed scan — else synthesize one from the END line
+          // so labeling still works. Preceding root lines belong to it.
+          let hdr = null;
+          let best = -1;
+          for (const he of pendingStarts) {
+            if (he.seq < e.seq && !usedHeaders.has(he.seq) && he.seq > best) {
+              best = he.seq;
+              hdr = he;
+            }
+          }
+          if (!hdr) hdr = synthesizeHeaderFromEnd(e);
+          const b = {
+            type: 'block', id: 'b' + hdr.seq, header: hdr, body: [],
+            startEntry: hdr, startVisible: false, evictedStart: true,
+            endEntry: e, endVisible: matchesFilter(e, cat, tag),
+          };
+          let idx = root.length;
+          while (idx > 0 && root[idx - 1].type === 'line' && !root[idx - 1].endOf) idx--;
+          const moved = root.splice(idx);
+          for (const m of moved) b.body.push(m);
+          usedHeaders.add(hdr.seq);
+          root.push(b);
+          if (b.endVisible) root.push({ type: 'line', e, endOf: b.id });
+        }
+      } else {
+        if (matchesFilter(e, cat, tag)) curBody().push({ type: 'line', e });
+      }
+    }
+
+    // Per-block display cap: keep the full body for counts, render only the
+    // last MAX_BLOCK_LINES. Truncated blocks drop their START line entirely
+    // (spec) and get a "..." marker instead.
+    (function finalize(items) {
+      for (const n of items) {
+        if (n.type !== 'block') continue;
+        finalize(n.body);
+        n.fullBody = n.body;
+        if (n.fullBody.length > MAX_BLOCK_LINES) {
+          n.truncated = true;
+          n.hiddenCount = n.fullBody.length - MAX_BLOCK_LINES;
+          n.displayBody = n.fullBody.slice(-MAX_BLOCK_LINES);
+        } else {
+          n.truncated = false;
+          n.hiddenCount = 0;
+          n.displayBody = n.fullBody;
+        }
+      }
+    })(root);
     return { root };
   }
 
@@ -347,10 +464,11 @@
     return 'Task';
   }
 
-  // "x updated, x skipped, x errors" summary of the collapsed body.
+  // "x updated, x skipped, x errors" summary over the FULL body, so the
+  // counts stay correct even when the displayed body is truncated to 200.
   function blockSummary(block) {
     const counts = {};
-    for (const c of block.body) {
+    for (const c of (block.fullBody || block.body)) {
       if (c.type === 'line') counts[c.e.tag] = (counts[c.e.tag] || 0) + 1;
     }
     const parts = [];
@@ -362,9 +480,21 @@
     return parts.length ? label + ' \u2014 ' + parts.join(', ') : label;
   }
 
+  function truncatedNode(block) {
+    const div = document.createElement('div');
+    div.className = 'line-footer';
+    div.textContent = '...';
+    div.title = block.hiddenCount + ' earlier lines hidden \u2014 showing last ' +
+      block.displayBody.length;
+    return div;
+  }
+
+  // Returns one node normally, or [startLine, blockWrap] when the
+  // non-truncated START line should stay visible above the fold tab.
   function blockNode(block) {
     const wrap = document.createElement('div');
     wrap.className = 'block';
+    if (block.truncated) wrap.classList.add('truncated');
     if (isCollapsed(block)) wrap.classList.add('collapsed');
 
     const head = document.createElement('div');
@@ -380,9 +510,18 @@
 
     const body = document.createElement('div');
     body.className = 'block-body';
-    for (const child of block.body) body.appendChild(buildNode(child));
+    if (block.truncated) body.appendChild(truncatedNode(block));
+    for (const child of (block.displayBody || block.body)) {
+      body.appendChild(buildNode(child));
+    }
 
     wrap.append(head, body);
+    if (!block.truncated && block.startVisible && block.startEntry) {
+      const frag = document.createDocumentFragment();
+      frag.appendChild(lineNode(block.startEntry));
+      frag.appendChild(wrap);
+      return frag;
+    }
     return wrap;
   }
 
@@ -397,17 +536,14 @@
     const tag = document.getElementById('tag').value;
     const el = logsEl;
     el.innerHTML = '';
-    const shown = entries.filter(e =>
-      (cat === 'all' || e.category === cat) &&
-      (tag === 'all' || e.tag === tag)
-    );
-    if (shown.length === 0) {
+    // Grouping runs on the full buffer so filters can't destroy tabs; the
+    // filter only hides body lines inside blocks.
+    const tree = buildTree(entries, cat, tag);
+    lastItems = tree.root;
+    if (tree.root.length === 0) {
       el.textContent = '(no logs)';
-      lastItems = [];
       return;
     }
-    const tree = buildTree(shown);
-    lastItems = tree.root;
     const frag = document.createDocumentFragment();
     for (const node of tree.root) frag.appendChild(buildNode(node));
     el.appendChild(frag);
@@ -420,13 +556,43 @@
     try {
       const res = await fetch('/api/logs?after=' + lastSeq);
       const data = await res.json();
+      // If the server evicted lines between polls, seqs jump: any pending
+      // START older than the gap can no longer be matched reliably — drop it
+      // so it can't swallow future lines; orphan-END synthesis still recovers
+      // the tab for completed scans.
+      if (lastSeq !== 0 && data.length && data[0].seq > lastSeq + 1) {
+        pendingStarts = pendingStarts.filter(ps => ps.seq >= data[0].seq);
+      }
       let added = false;
       for (const e of data) {
         if (e.seq > lastSeq) lastSeq = e.seq;
         entries.push(e);
         added = true;
+        // Remember START headers so truncated/orphan blocks keep their tab
+        // live even after the START scrolls out of the 200-line window or out
+        // of the 2000-entry buffer. Stable `b<seq>` ids keep collapse state.
+        if (START_PAT.test(e.message)) {
+          headerCache.set(e.seq, e);
+          if (headerCache.size > 50) {
+            const oldest = Math.min(...headerCache.keys());
+            headerCache.delete(oldest);
+          }
+          pendingStarts.push(e);
+        } else if (END_PAT.test(e.message) && pendingStarts.length) {
+          pendingStarts.pop();
+        }
       }
       if (entries.length > 2000) entries = entries.slice(-2000);
+      // Drop pending STARTs that can no longer match anything in the buffer
+      // (server already evicted their whole scan including the END).
+      if (entries.length) {
+        const firstSeq = entries[0].seq;
+        pendingStarts = pendingStarts.filter(ps => {
+          if (ps.seq >= firstSeq) return true;
+          return headerCache.has(ps.seq) && lastSeq - ps.seq < 10000;
+        });
+        if (pendingStarts.length > 20) pendingStarts = pendingStarts.slice(-20);
+      }
       if (firstLoad && entries.length > 0) {
         historyMax = lastSeq;
         firstLoad = false;
