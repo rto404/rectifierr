@@ -80,12 +80,15 @@
     border: 1px solid #2a323c;
     border-radius: 8px;
     padding: 24px;
-    width: min(480px, 92vw);
+    width: min(560px, 94vw);
+    max-height: 90vh;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
   .modal h2 { margin: 0; font-size: 16px; }
+  .modal h3 { margin: 8px 0 0; font-size: 14px; color: #d0d6dd; }
   .modal label {
     display: flex;
     flex-direction: column;
@@ -105,6 +108,41 @@
   .modal .hint { font-size: 12px; color: #8b98a5; }
   .modal .save { background: #238636; }
   .modal .load { background: #2f81f7; }
+  #path-mappings-wrap { display: flex; flex-direction: column; gap: 6px; }
+  #path-mappings-wrap .map-label { font-size: 13px; color: #8b98a5; }
+  #radarr-mappings-wrap { display: flex; flex-direction: column; gap: 6px; }
+  #radarr-mappings-wrap .map-label { font-size: 13px; color: #8b98a5; }
+  #mappings-table { width: 100%; border-collapse: collapse; }
+  #mappings-table td, #mappings-table th { padding: 2px; }
+  #mappings-table th { font-size: 12px; color: #8b98a5; text-align: left; font-weight: normal; }
+  #mappings-table tr.map-stale input { border-color: #e3b341; }
+  #mappings-table input.map-sonarr[readonly] { opacity: 0.75; }
+  #radarr-mappings-table { width: 100%; border-collapse: collapse; }
+  #radarr-mappings-table td, #radarr-mappings-table th { padding: 2px; }
+  #radarr-mappings-table th { font-size: 12px; color: #8b98a5; text-align: left; font-weight: normal; }
+  #radarr-mappings-table tr.map-stale input { border-color: #e3b341; }
+  #radarr-mappings-table input.map-sonarr[readonly] { opacity: 0.75; }
+  .map-row-actions { display: flex; gap: 6px; align-items: center; }
+  #mappings-table input {
+    width: 100%;
+    background: #111418;
+    color: #d0d6dd;
+    border: 1px solid #2a323c;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font-family: inherit;
+  }
+  #radarr-mappings-table input {
+    width: 100%;
+    background: #111418;
+    color: #d0d6dd;
+    border: 1px solid #2a323c;
+    border-radius: 4px;
+    padding: 6px 8px;
+    font-family: inherit;
+  }
+  #btn-add-mapping { align-self: flex-start; }
+  #btn-add-mapping-radarr { align-self: flex-start; }
   #btn-bottom {
     display: none;
     position: fixed;
@@ -173,9 +211,25 @@
   <div class="modal">
     <h2>Settings</h2>
     <div id="media-path-wrap">
-      <label>Media path (local folder containing the series)
+      <label>Media path (legacy single-folder mode; ignored for mapped roots)
         <input id="set-media-path" placeholder="/media" autocomplete="off">
       </label>
+    </div>
+    <h3>Sonarr</h3>
+    <div id="path-mappings-wrap">
+      <span class="map-label">Path mappings (Sonarr root &rarr; local folder)</span>
+      <div class="hint">Rows are auto-built from Sonarr's root folders — just pick the local folder for each. Longest prefix wins; leave local blank to skip a root. Empty table = legacy media-path mode above.</div>
+      <div class="hint" id="sonarr-roots-hint"></div>
+      <datalist id="sonarr-roots-list"></datalist>
+      <datalist id="local-dirs-list"></datalist>
+      <table id="mappings-table">
+        <thead><tr><th>Sonarr root</th><th>Local folder</th><th></th></tr></thead>
+        <tbody id="mappings-body"></tbody>
+      </table>
+      <div class="map-row-actions">
+        <button class="ghost mini" id="btn-fetch-roots" type="button">Refresh from Sonarr</button>
+        <button class="ghost mini" id="btn-add-mapping" type="button">+ Manual row</button>
+      </div>
     </div>
     <label>Sonarr URL
       <input id="set-url" placeholder="http://sonarr:8989" autocomplete="off">
@@ -183,6 +237,28 @@
     <label>Sonarr API Key
       <input id="set-key" placeholder="..." autocomplete="off">
     </label>
+    <h3>Radarr (movies — MKV audio scan only)</h3>
+    <div id="radarr-mappings-wrap">
+      <span class="map-label">Path mappings (Radarr root &rarr; local folder)</span>
+      <div class="hint">Same as Sonarr above but for Radarr's root folders. Empty table falls back to the legacy media path.</div>
+      <div class="hint" id="radarr-roots-hint"></div>
+      <datalist id="radarr-roots-list"></datalist>
+      <table id="radarr-mappings-table">
+        <thead><tr><th>Radarr root</th><th>Local folder</th><th></th></tr></thead>
+        <tbody id="mappings-body-radarr"></tbody>
+      </table>
+      <div class="map-row-actions">
+        <button class="ghost mini" id="btn-fetch-roots-radarr" type="button">Refresh from Radarr</button>
+        <button class="ghost mini" id="btn-add-mapping-radarr" type="button">+ Manual row</button>
+      </div>
+    </div>
+    <label>Radarr URL (blank = disabled)
+      <input id="set-radarr-url" placeholder="http://radarr:7878" autocomplete="off">
+    </label>
+    <label>Radarr API Key
+      <input id="set-radarr-key" placeholder="..." autocomplete="off">
+    </label>
+    <h3>General</h3>
     <label>Target Profile (blank = all series)
       <input id="set-profile" placeholder="HD-1080p" autocomplete="off">
     </label>
@@ -308,8 +384,10 @@
 
   // Client-side grouping: a line whose message matches a known task-start
   // pattern opens a collapsible block; the matching end pattern closes it as the
-  // footer. No server-side markers involved.
-  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking \d+ series\.\.\.|Quick scan: checking \d+ series\.\.\.)$/;
+  // footer. No server-side markers involved. Scan lines carry series and movie
+  // counts ("checking 10 series, 5 movies..."); older history lines with only
+  // the series count still match.
+  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking .*?\.\.\.|Quick scan: checking .*?\.\.\.)$/;
   const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.|Quick scan: checked \d+ files \(.*\)\.)$/;
 
   function matchesFilter(e, cat, tag) {
@@ -458,11 +536,19 @@
     const m = header.message;
     if (/Quick scan/.test(m)) {
       const n = (m.match(/checking (\d+) series/) || [])[1];
-      return 'Quick scan' + (n ? ' (' + n + ' series)' : '');
+      const mv = (m.match(/(\d+) movies/) || [])[1];
+      let suffix = n ? ' (' + n + ' series' : '';
+      if (mv !== undefined) suffix += (n ? ', ' : ' (') + mv + ' movies';
+      if (suffix) suffix += ')';
+      return 'Quick scan' + suffix;
     }
     if (/Full library scan/.test(m)) {
       const n = (m.match(/checking (\d+) series/) || [])[1];
-      return 'File scan' + (n ? ' (' + n + ' series)' : '');
+      const mv = (m.match(/(\d+) movies/) || [])[1];
+      let suffix = n ? ' (' + n + ' series' : '';
+      if (mv !== undefined) suffix += (n ? ', ' : ' (') + mv + ' movies';
+      if (suffix) suffix += ')';
+      return 'File scan' + suffix;
     }
     if (/Processing \d+ series/.test(m)) {
       const n = (m.match(/Processing (\d+) series/) || [])[1];
@@ -663,20 +749,299 @@
     }
   }
 
+  // Last fetched mediaPathEditable flag; preserved on save so a Docker
+  // container with MEDIA_PATH_EDITABLE=false doesn't flip to editable just
+  // by saving the form while the legacy field is hidden.
+  let cachedMediaPathEditable = true;
+
+  // Live Sonarr/Radarr roots for the auto-built rows (cached copy from
+  // settings, refreshed only via the Refresh button, which only ever adds
+  // rows).
+  let lastSonarrRoots = [];
+  let lastRadarrRoots = [];
+
+  function sonarrKey(p) {
+    return (p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  }
+
+  function suggestLocal(root, mediaPath, rootCount) {
+    if (!mediaPath) return '';
+    if (rootCount <= 1) return mediaPath;
+    const parts = (root || '').split(/[\\/]/).filter(Boolean);
+    const base = parts.length ? parts[parts.length - 1] : '';
+    if (!base) return mediaPath;
+    return mediaPath.replace(/\/+$/, '') + '/' + base;
+  }
+
+  function mappingRow(sonarr, local, opts) {
+    opts = opts || {};
+    const source = opts.source || 'Sonarr';
+    const tr = document.createElement('tr');
+    if (opts.stale) tr.classList.add('map-stale');
+    const tdS = document.createElement('td');
+    const inS = document.createElement('input');
+    inS.className = 'map-sonarr';
+    inS.placeholder = source === 'Radarr' ? '/movies' : '/tv';
+    inS.autocomplete = 'off';
+    inS.value = sonarr || '';
+    if (opts.locked) {
+      inS.readOnly = true;
+      inS.title = 'Fetched from ' + source + ' — remove the row to skip this root';
+    } else {
+      inS.setAttribute('list', source === 'Radarr' ? 'radarr-roots-list' : 'sonarr-roots-list');
+    }
+    tdS.appendChild(inS);
+    const tdL = document.createElement('td');
+    const inL = document.createElement('input');
+    inL.className = 'map-local';
+    inL.placeholder = source === 'Radarr' ? '/media/movies' : '/media/tv';
+    inL.autocomplete = 'off';
+    inL.setAttribute('list', 'local-dirs-list');
+    inL.value = local || '';
+    if (opts.stale) inL.title = source + ' no longer reports this root — check for a typo or remove the row';
+    tdL.appendChild(inL);
+    const tdX = document.createElement('td');
+    const btn = document.createElement('button');
+    btn.className = 'ghost mini';
+    btn.type = 'button';
+    btn.textContent = '✕';
+    btn.title = 'Remove mapping';
+    btn.addEventListener('click', () => tr.remove());
+    tdX.appendChild(btn);
+    tr.append(tdS, tdL, tdX);
+    return tr;
+  }
+
+  // Builds a mapping table from roots + saved mappings. Used once when the
+  // dialog opens (no user edits exist yet at that point).
+  // Saved mappings whose remote side is no longer reported are kept below as
+  // stale rows so typos can be spotted instead of silently dropped.
+  function syncMappingRows(roots, savedList, mediaPath, bodyId, source) {
+    const body = document.getElementById(bodyId || 'mappings-body');
+    source = source || 'Sonarr';
+    const typed = new Map();
+    for (const tr of body.querySelectorAll('tr')) {
+      const s = tr.querySelector('.map-sonarr');
+      const l = tr.querySelector('.map-local');
+      if (s && l && sonarrKey(s.value)) typed.set(sonarrKey(s.value), l.value);
+    }
+    const saved = new Map();
+    for (const m of (savedList || [])) {
+      if (m && m.sonarr) saved.set(sonarrKey(m.sonarr), m.local || '');
+    }
+    const seen = new Set();
+    body.innerHTML = '';
+    for (const root of (roots || [])) {
+      const k = sonarrKey(root);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      const local = typed.has(k) ? typed.get(k)
+        : saved.has(k) ? saved.get(k)
+        : suggestLocal(root, mediaPath, (roots || []).length);
+      body.appendChild(mappingRow(root, local, { locked: true, source: source }));
+    }
+    for (const m of (savedList || [])) {
+      const k = sonarrKey(m && m.sonarr);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      const local = typed.has(k) ? typed.get(k) : (m.local || '');
+      body.appendChild(mappingRow(m.sonarr, local, { stale: true, source: source }));
+    }
+  }
+
+  function collectMappings(bodyId) {
+    const out = [];
+    for (const tr of document.querySelectorAll('#' + (bodyId || 'mappings-body') + ' tr')) {
+      const s = tr.querySelector('.map-sonarr').value.trim();
+      const l = tr.querySelector('.map-local').value.trim();
+      if (s && l) out.push({ sonarr: s, local: l });
+    }
+    return out;
+  }
+
+  // Appends rows for roots missing from the table. Existing rows are
+  // never touched, reordered or removed, so an explicit Refresh can only add —
+  // old mappings survive a server-side rename/removal until the user deletes
+  // or saves over them. Returns the number of rows added.
+  function mergeRootsIntoTable(roots, mediaPath, bodyId, source) {
+    const body = document.getElementById(bodyId || 'mappings-body');
+    source = source || 'Sonarr';
+    const present = new Set();
+    for (const tr of body.querySelectorAll('tr')) {
+      const s = tr.querySelector('.map-sonarr');
+      const k = s && sonarrKey(s.value);
+      if (k) present.add(k);
+    }
+    let added = 0;
+    for (const root of (roots || [])) {
+      const k = sonarrKey(root);
+      if (!k || present.has(k)) continue;
+      present.add(k);
+      body.appendChild(mappingRow(root, suggestLocal(root, mediaPath, (roots || []).length), { locked: true, source: source }));
+      added++;
+    }
+    return added;
+  }
+
+  function updateRootsHint(added) {
+    updateRootsHintFor('sonarr-roots-hint', 'sonarr-roots-list', lastSonarrRoots, added, 'Sonarr');
+  }
+
+  function updateRadarrRootsHint(added) {
+    updateRootsHintFor('radarr-roots-hint', 'radarr-roots-list', lastRadarrRoots, added, 'Radarr');
+  }
+
+  function updateRootsHintFor(hintId, listId, roots, added, name) {
+    const hint = document.getElementById(hintId);
+    const dl = document.getElementById(listId);
+    dl.innerHTML = '';
+    for (const r of roots) {
+      const opt = document.createElement('option');
+      opt.value = r;
+      dl.appendChild(opt);
+    }
+    if (!roots.length) {
+      hint.textContent = name + ' roots unavailable (check URL/key, then Refresh from ' + name + '). Manual rows still work.';
+      return;
+    }
+    let text = name + ' reports ' + roots.length + ' root(s): ' + roots.join(', ');
+    if (added > 0) text += ' (+' + added + ' new row(s) added, nothing removed)';
+    hint.textContent = text;
+  }
+
+  // Fills the local-folder datalist from the server's filesystem so the local
+  // side is selectable, not a blind text field. Seeds with the media path, the
+  // usual Docker mounts and anything already in the table.
+  // Token guarding against overlapping refresh runs (open + rapid Refresh
+  // clicks): only the latest run may render, so interleaved fetches can't
+  // append the same entries twice.
+  let localSuggestRun = 0;
+
+  async function refreshLocalSuggestions() {
+    const dl = document.getElementById('local-dirs-list');
+    if (!dl) return;
+    const run = ++localSuggestRun;
+    const seen = new Set();
+    const items = [];
+    const add = (p) => {
+      if (!p || seen.has(p)) return;
+      seen.add(p);
+      items.push(p);
+    };
+    const mediaPath = document.getElementById('set-media-path').value.trim();
+    for (const tr of document.querySelectorAll('#mappings-body tr, #mappings-body-radarr tr')) {
+      const l = tr.querySelector('.map-local');
+      if (l && l.value.trim()) add(l.value.trim());
+    }
+    const bases = [];
+    if (mediaPath) bases.push(mediaPath);
+    for (const b of ['/media', '/data']) if (!bases.includes(b)) bases.push(b);
+    for (const b of bases) {
+      try {
+        const res = await fetch('/api/local-dirs?path=' + encodeURIComponent(b));
+        if (!res.ok) continue;
+        const j = await res.json();
+        if (j.path) add(j.path);
+        for (const d of (j.dirs || [])) add(d);
+      } catch (err) { /* ignore one base */ }
+    }
+    if (run !== localSuggestRun) return; // superseded by a newer run
+    dl.innerHTML = '';
+    for (const p of items) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      dl.appendChild(opt);
+    }
+  }
+
+  // Live-fetch roots from Sonarr/Radarr. When withTypedCreds is set, the
+  // URL/key currently in the form are used (works before first save);
+  // otherwise the saved config is used and the server cache is refreshed too.
+  async function fetchRootsLive(withTypedCreds) {
+    return fetchRootsLiveFor({
+      endpoint: '/api/sonarr-roots',
+      urlInput: 'set-url', keyInput: 'set-key',
+      hintId: 'sonarr-roots-hint', btnId: 'btn-fetch-roots',
+      bodyId: 'mappings-body', name: 'Sonarr',
+      getRoots: () => lastSonarrRoots, setRoots: (v) => { lastSonarrRoots = v; },
+      onMerge: (added) => updateRootsHint(added),
+    }, withTypedCreds);
+  }
+
+  async function fetchRadarrRootsLive(withTypedCreds) {
+    return fetchRootsLiveFor({
+      endpoint: '/api/radarr-roots',
+      urlInput: 'set-radarr-url', keyInput: 'set-radarr-key',
+      hintId: 'radarr-roots-hint', btnId: 'btn-fetch-roots-radarr',
+      bodyId: 'mappings-body-radarr', name: 'Radarr',
+      getRoots: () => lastRadarrRoots, setRoots: (v) => { lastRadarrRoots = v; },
+      onMerge: (added) => updateRadarrRootsHint(added),
+    }, withTypedCreds);
+  }
+
+  async function fetchRootsLiveFor(cfg, withTypedCreds) {
+    const hint = document.getElementById(cfg.hintId);
+    let url = cfg.endpoint;
+    if (withTypedCreds) {
+      const u = document.getElementById(cfg.urlInput).value.trim();
+      const k = document.getElementById(cfg.keyInput).value.trim();
+      const qs = new URLSearchParams();
+      if (u) qs.set('url', u);
+      if (k) qs.set('key', k);
+      const q = qs.toString();
+      if (q) url += '?' + q;
+    }
+    const btn = document.getElementById(cfg.btnId);
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        const t = await res.text().catch(() => '');
+        hint.textContent = 'Fetch failed (' + res.status + '): ' + (t || 'could not reach ' + cfg.name + ' — check URL/key.');
+        return false;
+      }
+      const j = await res.json();
+      cfg.setRoots(j.roots || []);
+      const added = mergeRootsIntoTable(cfg.getRoots(), document.getElementById('set-media-path').value.trim(), cfg.bodyId, cfg.name);
+      cfg.onMerge(added);
+      refreshLocalSuggestions();
+      return true;
+    } catch (err) {
+      hint.textContent = 'Fetch failed: ' + err + ' — check URL/key.';
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function openSettings() {
     try {
       const res = await fetch('/api/settings');
       const s = await res.json();
       document.getElementById('set-media-path').value = s.mediaPath || '';
-      document.getElementById('media-path-wrap').style.display = (s.mediaPathEditable === undefined || s.mediaPathEditable) ? '' : 'none';
+      cachedMediaPathEditable = (s.mediaPathEditable === undefined || s.mediaPathEditable);
+      document.getElementById('media-path-wrap').style.display = cachedMediaPathEditable ? '' : 'none';
       document.getElementById('set-url').value = s.sonarrUrl || '';
       document.getElementById('set-key').value = s.apiKey || '';
+      document.getElementById('set-radarr-url').value = s.radarrUrl || '';
+      document.getElementById('set-radarr-key').value = s.radarrApiKey || '';
       document.getElementById('set-profile').value = s.targetProfile || '';
       document.getElementById('set-cron').value = s.cronSchedule || '0 6 * * *';
       document.getElementById('set-audio-langs').value = s.audioLanguages || 'jpn, jap, ja, jp, japanese, jajp, ja_jp, 日本語, 日本';
       document.getElementById('set-log-mb').value = s.maxLogFileMb || 5;
       document.getElementById('set-next-airing').value = s.nextAiringDays || 7;
       document.getElementById('set-last-aired').value = s.lastAiredDays || 30;
+      lastSonarrRoots = s.sonarrRoots || [];
+      lastRadarrRoots = s.radarrRoots || [];
+      // Auto-build rows once from the cached roots + saved mappings so the
+      // user just picks locals. No background refresh here: the table only
+      // changes when Refresh is clicked, so old mappings are never
+      // restructured out from under the user when the server changes.
+      syncMappingRows(lastSonarrRoots, s.pathMappings || [], s.mediaPath || '', 'mappings-body', 'Sonarr');
+      updateRootsHint();
+      syncMappingRows(lastRadarrRoots, s.radarrPathMappings || [], s.mediaPath || '', 'mappings-body-radarr', 'Radarr');
+      updateRadarrRootsHint();
+      refreshLocalSuggestions();
     } catch (err) { /* ignore */ }
     document.getElementById('settings-overlay').classList.add('open');
   }
@@ -687,9 +1052,13 @@
   function currentForm() {
     return {
       mediaPath: document.getElementById('set-media-path').value,
-      mediaPathEditable: true,
+      mediaPathEditable: cachedMediaPathEditable,
+      pathMappings: collectMappings('mappings-body'),
       sonarrUrl: document.getElementById('set-url').value,
       apiKey: document.getElementById('set-key').value,
+      radarrUrl: document.getElementById('set-radarr-url').value,
+      radarrApiKey: document.getElementById('set-radarr-key').value,
+      radarrPathMappings: collectMappings('mappings-body-radarr'),
       targetProfile: document.getElementById('set-profile').value,
       cronSchedule: document.getElementById('set-cron').value || '0 6 * * *',
       audioLanguages: document.getElementById('set-audio-langs').value,
@@ -733,6 +1102,14 @@
   document.getElementById('btn-cancel').addEventListener('click', closeSettings);
   document.getElementById('btn-save').addEventListener('click', saveSettings);
   document.getElementById('btn-load').addEventListener('click', loadConfig);
+  document.getElementById('btn-add-mapping').addEventListener('click', () => {
+    document.getElementById('mappings-body').appendChild(mappingRow('', '', { source: 'Sonarr' }));
+  });
+  document.getElementById('btn-fetch-roots').addEventListener('click', () => fetchRootsLive(true));
+  document.getElementById('btn-add-mapping-radarr').addEventListener('click', () => {
+    document.getElementById('mappings-body-radarr').appendChild(mappingRow('', '', { source: 'Radarr' }));
+  });
+  document.getElementById('btn-fetch-roots-radarr').addEventListener('click', () => fetchRadarrRootsLive(true));
   document.getElementById('cat').addEventListener('change', render);
   document.getElementById('tag').addEventListener('change', render);
   document.getElementById('btn-col-all').addEventListener('click', () => setAllCollapsed(true));

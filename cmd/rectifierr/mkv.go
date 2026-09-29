@@ -82,11 +82,12 @@ var (
 	scanRunning bool
 )
 
-// scanLibraryFiles walks every series directory and enqueues all video files
-// for the audio default-language scan. Never runs two library scans at once.
-// The worker is drained before the summary line so the per-file results are
-// logged before "queued N files", letting the UI fold the whole run as one
-// collapsible block.
+// scanLibraryFiles walks every series and movie directory and enqueues all
+// video files for the audio default-language scan. Never runs two library
+// scans at once. The worker is drained before the summary line so the per-file
+// results are logged before "queued N files", letting the UI fold the whole
+// run as one collapsible block. Radarr movies are covered alongside Sonarr
+// series; either source may be unconfigured.
 func scanLibraryFiles() {
 	scanMu.Lock()
 	if scanRunning {
@@ -102,13 +103,28 @@ func scanLibraryFiles() {
 		scanMu.Unlock()
 	}()
 
-	series, err := getSeries()
-	if err != nil {
-		logf("MKV", tagError, "Could not fetch series list: %v", err)
+	var series []Series
+	var movies []Movie
+	if config.SonarrURL != "" {
+		var err error
+		series, err = getSeries()
+		if err != nil {
+			logf("MKV", tagError, "Could not fetch series list: %v", err)
+		}
+	}
+	if config.RadarrURL != "" {
+		var err error
+		movies, err = getMovies()
+		if err != nil {
+			logf("MKV", tagError, "Could not fetch movie list: %v", err)
+		}
+	}
+	if config.SonarrURL == "" && config.RadarrURL == "" {
+		logf("MKV", tagError, "Neither Sonarr nor Radarr is configured; nothing to scan.")
 		return
 	}
 
-	logf("MKV", tagLog, "Full library scan: checking %d series...", len(series))
+	logf("MKV", tagLog, "Full library scan: checking %d series, %d movies...", len(series), len(movies))
 	count := 0
 	visited := make(map[string]bool)
 	for _, s := range series {
@@ -116,33 +132,14 @@ func scanLibraryFiles() {
 		if root == "" {
 			continue
 		}
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if os.IsNotExist(err) {
-					logf("MKV", tagWarning, "Skipping %s: path does not exist (series may have no files yet).", path)
-				} else {
-					logf("MKV", tagError, "Walking %s: %v", path, err)
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if isMkvFile(path) {
-				// Full scans ignore fingerprints (re-check everything) but
-				// still record outcomes and prune deleted files afterwards.
-				queueAudioScan(path, false, false)
-				visited[filepath.Clean(path)] = true
-				count++
-			}
-			return nil
-		})
-		if err != nil {
-			logf("MKV", tagError, "Scanning %s: %v", root, err)
+		count += walkScanRoot(root, s.Path, "Sonarr", visited, false, false)
+	}
+	for _, m := range movies {
+		root := resolveLocalPath(m.MoviePath())
+		if root == "" {
+			continue
 		}
+		count += walkScanRoot(root, m.MoviePath(), "Radarr", visited, false, false)
 	}
 
 	for queueBusy() {
@@ -159,10 +156,49 @@ func scanLibraryFiles() {
 	logf("MKV", tagLog, "Full library scan: queued %d files.", count)
 }
 
-// scanChangedFiles walks every series directory like scanLibraryFiles but only
-// enqueues files the scan-state DB has not seen at their current size+mtime.
-// Unchanged files are logged as IGNORED (never SKIP) and reported in the
-// summary line. Never runs at the same time as another library scan.
+// walkScanRoot walks one series/movie root, queueing Matroska files for the
+// audio scan and marking them visited. Returns the number of files queued.
+func walkScanRoot(root, remote, source string, visited map[string]bool, honorState, quick bool) int {
+	n := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				if path == root && root != remote {
+					logf("MKV", tagWarning, "Skipping %s (%s %s): path does not exist (check path mappings; media may have no files yet).", path, source, remote)
+				} else {
+					logf("MKV", tagWarning, "Skipping %s: path does not exist (media may have no files yet).", path)
+				}
+			} else {
+				logf("MKV", tagError, "Walking %s: %v", path, err)
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isMkvFile(path) {
+			queueAudioScan(path, honorState, quick)
+			if visited != nil {
+				visited[filepath.Clean(path)] = true
+			}
+			n++
+		}
+		return nil
+	})
+	if err != nil {
+		logf("MKV", tagError, "Scanning %s: %v", root, err)
+	}
+	return n
+}
+
+// scanChangedFiles walks every series and movie directory like
+// scanLibraryFiles but only enqueues files the scan-state DB has not seen at
+// their current size+mtime. Unchanged files are logged as IGNORED (never SKIP)
+// and reported in the summary line. Never runs at the same time as another
+// library scan.
 func scanChangedFiles() {
 	scanMu.Lock()
 	if scanRunning {
@@ -178,9 +214,24 @@ func scanChangedFiles() {
 		scanMu.Unlock()
 	}()
 
-	series, err := getSeries()
-	if err != nil {
-		logf("MKV", tagError, "Could not fetch series list: %v", err)
+	var series []Series
+	var movies []Movie
+	if config.SonarrURL != "" {
+		var err error
+		series, err = getSeries()
+		if err != nil {
+			logf("MKV", tagError, "Could not fetch series list: %v", err)
+		}
+	}
+	if config.RadarrURL != "" {
+		var err error
+		movies, err = getMovies()
+		if err != nil {
+			logf("MKV", tagError, "Could not fetch movie list: %v", err)
+		}
+	}
+	if config.SonarrURL == "" && config.RadarrURL == "" {
+		logf("MKV", tagError, "Neither Sonarr nor Radarr is configured; nothing to scan.")
 		return
 	}
 
@@ -196,37 +247,21 @@ func scanChangedFiles() {
 	qcUpdated.Store(0)
 	qcErrors.Store(0)
 
-	logf("MKV", tagLog, "Quick scan: checking %d series...", len(series))
+	logf("MKV", tagLog, "Quick scan: checking %d series, %d movies...", len(series), len(movies))
 	count := 0
 	for _, s := range series {
 		root := resolveLocalPath(s.Path)
 		if root == "" {
 			continue
 		}
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if os.IsNotExist(err) {
-					logf("MKV", tagWarning, "Skipping %s: path does not exist (series may have no files yet).", path)
-				} else {
-					logf("MKV", tagError, "Walking %s: %v", path, err)
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if strings.HasPrefix(d.Name(), ".") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if isMkvFile(path) {
-				queueAudioScan(path, honorState, true)
-				count++
-			}
-			return nil
-		})
-		if err != nil {
-			logf("MKV", tagError, "Scanning %s: %v", root, err)
+		count += walkScanRoot(root, s.Path, "Sonarr", nil, honorState, true)
+	}
+	for _, m := range movies {
+		root := resolveLocalPath(m.MoviePath())
+		if root == "" {
+			continue
 		}
+		count += walkScanRoot(root, m.MoviePath(), "Radarr", nil, honorState, true)
 	}
 
 	for queueBusy() {
@@ -275,7 +310,7 @@ func scanFileAudio(path string, honorState, quick bool) {
 
 	fi, err := os.Stat(path)
 	if err != nil {
-		logf("MKV", tagError, "%s - cannot access file: %v (check the container mounts the same media as Sonarr)", path, err)
+		logf("MKV", tagError, "%s - cannot access file: %v (check path mappings in Settings and that the container mounts the same media as Sonarr/Radarr)", path, err)
 		// Vanished files are log-only (nothing to retry); other access
 		// failures are recorded so they show up in the errors list.
 		if !os.IsNotExist(err) {

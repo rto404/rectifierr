@@ -39,7 +39,12 @@ func runJob() {
 
 // executeJob fetches all series and applies the anime/standard logic per series
 // whose quality profile matches TARGET_PROFILE (all series when unset).
+// Radarr has no equivalent scan; movie audio is covered by the MKV scans.
 func executeJob() {
+	if config.SonarrURL == "" {
+		logf("SERIES", tagLog, "Sonarr is not configured; series scan skipped.")
+		return
+	}
 	series, err := getSeries()
 	if err != nil {
 		logf("SERIES", tagError, "Could not fetch series: %v", err)
