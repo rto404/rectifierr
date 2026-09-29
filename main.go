@@ -3,9 +3,11 @@ package main
 import (
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/robfig/cron/v3"
 )
@@ -118,6 +120,14 @@ func main() {
 	initLogFile(logFilePath)
 	loadLogHistory(logFilePath)
 
+	if err := ensureConfigDirForState(); err != nil {
+		logf("SYSTEM", tagError, "Could not create config directory for scan state: %v", err)
+	} else if err := openScanState(); err != nil {
+		logf("SYSTEM", tagError, "Scan state unavailable (%v); file scans will check everything.", err)
+	} else if seen, errs := stateCounts(); seen+errs > 0 {
+		logf("SYSTEM", tagLog, "Scan state loaded: %d files checked, %d errors recorded.", seen, errs)
+	}
+
 	switch {
 	case hadReadErr != nil:
 		logf("SYSTEM", tagLog, "Could not read config at %s: %v (check it in the UI).", configFilePath(), hadReadErr)
@@ -135,6 +145,8 @@ func main() {
 		http.HandleFunc("/api/logs", logsHandler)
 		http.HandleFunc("/api/job", jobHandler)
 		http.HandleFunc("/api/scan-files", scanFilesHandler)
+		http.HandleFunc("/api/scan-changed", scanChangedHandler)
+		http.HandleFunc("/api/scan-errors", scanErrorsHandler)
 		http.HandleFunc("/api/settings", settingsHandler)
 		http.HandleFunc("/api/settings/apply", applySettingsHandler)
 		logf("SYSTEM", tagLog, "Web UI and webhook listener started on :%s", webPort)
@@ -145,7 +157,14 @@ func main() {
 
 	restartCron()
 
-	select {}
+	// Flush the scan-state DB on shutdown (bbolt commits are atomic, so an
+	// unclean kill loses nothing already written; this just closes cleanly).
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	if err := closeScanState(); err != nil {
+		logf("SYSTEM", tagError, "Could not close scan state: %v", err)
+	}
 }
 
 // restartCron tears down the previous cron scheduler and recreates it with the

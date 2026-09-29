@@ -24,6 +24,7 @@ const maxLogEntries = 2000
 const (
 	tagLog     = "LOG"
 	tagSkip    = "SKIP"
+	tagIgnored = "IGNORED"
 	tagUpdate  = "UPDATE"
 	tagWarning = "WARNING"
 	tagError   = "ERROR"

@@ -58,6 +58,7 @@
   }
   .line-log { color: #d0d6dd; }
   .line-skip { color: #8a959e; }
+  .line-ignored { color: #6e7681; }
   .line-warning { color: #e3b341; }
   .line-update { color: #7ee787; }
   .line-error { color: #ff7b72; }
@@ -140,6 +141,7 @@
   <h1>Rectifierr</h1>
   <button id="btn-scan">Scan Series</button>
   <button id="btn-scan-files">Scan Files</button>
+  <button id="btn-scan-changed">Quick Scan</button>
   <span id="status"></span>
   <select id="cat">
     <option value="all">Category: All</option>
@@ -152,6 +154,7 @@
     <option value="all">Tag: All</option>
     <option value="LOG">Log</option>
     <option value="SKIP">Skip</option>
+    <option value="IGNORED">Ignored</option>
     <option value="UPDATE">Update</option>
     <option value="WARNING">Warning</option>
     <option value="ERROR">Error</option>
@@ -306,8 +309,8 @@
   // Client-side grouping: a line whose message matches a known task-start
   // pattern opens a collapsible block; the matching end pattern closes it as the
   // footer. No server-side markers involved.
-  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking \d+ series\.\.\.)$/;
-  const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.)$/;
+  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking \d+ series\.\.\.|Quick scan: checking \d+ series\.\.\.)$/;
+  const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.|Quick scan: checked \d+ files \(.*\)\.)$/;
 
   function matchesFilter(e, cat, tag) {
     return (cat === 'all' || e.category === cat) &&
@@ -440,7 +443,7 @@
   }
 
   function lineClass(tag) {
-    return 'line-' + (tag === 'ERROR' ? 'error' : tag === 'UPDATE' ? 'update' : tag === 'WARNING' ? 'warning' : tag === 'SKIP' ? 'skip' : tag === 'WEBHOOK' ? 'webhook' : 'log');
+    return 'line-' + (tag === 'ERROR' ? 'error' : tag === 'UPDATE' ? 'update' : tag === 'WARNING' ? 'warning' : tag === 'SKIP' ? 'skip' : tag === 'IGNORED' ? 'ignored' : tag === 'WEBHOOK' ? 'webhook' : 'log');
   }
 
   function lineNode(e) {
@@ -453,6 +456,10 @@
   // What the batch is (from the start-line message).
   function blockLabel(header) {
     const m = header.message;
+    if (/Quick scan/.test(m)) {
+      const n = (m.match(/checking (\d+) series/) || [])[1];
+      return 'Quick scan' + (n ? ' (' + n + ' series)' : '');
+    }
     if (/Full library scan/.test(m)) {
       const n = (m.match(/checking (\d+) series/) || [])[1];
       return 'File scan' + (n ? ' (' + n + ' series)' : '');
@@ -474,10 +481,43 @@
     const parts = [];
     if (counts['UPDATE']) parts.push(counts['UPDATE'] + ' updated');
     if (counts['SKIP']) parts.push(counts['SKIP'] + ' skipped');
+    if (counts['IGNORED']) parts.push(counts['IGNORED'] + ' ignored');
     if (counts['WARNING']) parts.push(counts['WARNING'] + ' warnings');
     if (counts['ERROR']) parts.push(counts['ERROR'] + ' errors');
     const label = blockLabel(block.header);
-    return parts.length ? label + ' \u2014 ' + parts.join(', ') : label;
+    const dur = blockDuration(block);
+    const suffix = dur ? ' \u2014 ' + dur : '';
+    return parts.length ? label + ' \u2014 ' + parts.join(', ') + suffix : label + suffix;
+  }
+
+  function fmtDur(ms) {
+    const s = Math.round(ms / 1000);
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60), rs = s % 60;
+    if (m < 60) return m + 'm' + (rs ? String(rs).padStart(2, '0') + 's' : '');
+    return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
+  }
+
+  // Elapsed wall time from the block's first to last entry (header, full
+  // filtered body, footer). Synthetic orphan headers carry the END timestamp,
+  // so they are excluded — the range then spans oldest body line to footer.
+  function blockDuration(block) {
+    const times = [];
+    const push = (e) => {
+      if (!e || !e.time) return;
+      // History-loaded lines use "YYYY-MM-DD HH:MM:SS"; normalize to ISO so
+      // all browsers parse them the same as the RFC3339 live entries.
+      const raw = /^\d{4}-\d{2}-\d{2} /.test(e.time) ? e.time.replace(' ', 'T') : e.time;
+      const t = Date.parse(raw);
+      if (!isNaN(t)) times.push(t);
+    };
+    if (block.header && !block.header.synthetic) push(block.header);
+    for (const c of (block.fullBody || block.body || [])) {
+      if (c.type === 'line') push(c.e);
+    }
+    if (block.endEntry) push(block.endEntry);
+    if (times.length < 2) return '';
+    return fmtDur(Math.max(...times) - Math.min(...times));
   }
 
   function truncatedNode(block) {
@@ -688,6 +728,7 @@
 
   document.getElementById('btn-scan').addEventListener('click', () => run({ btnId: 'btn-scan', url: '/api/job' }));
   document.getElementById('btn-scan-files').addEventListener('click', () => run({ btnId: 'btn-scan-files', url: '/api/scan-files' }));
+  document.getElementById('btn-scan-changed').addEventListener('click', () => run({ btnId: 'btn-scan-changed', url: '/api/scan-changed' }));
   document.getElementById('btn-settings').addEventListener('click', openSettings);
   document.getElementById('btn-cancel').addEventListener('click', closeSettings);
   document.getElementById('btn-save').addEventListener('click', saveSettings);

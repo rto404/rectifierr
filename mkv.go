@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -30,30 +31,50 @@ type mkvTrack struct {
 	} `json:"properties"`
 }
 
+// audioJob is one file for the audio scan worker. honorState carries the
+// driver's decision to consult the scan-state DB (quick scans with a current
+// settings epoch); full scans and webhook imports always scan. quick marks
+// jobs belonging to a quick-scan run so its summary counters stay accurate
+// even when the settings epoch forces a full re-check.
+type audioJob struct {
+	path       string
+	honorState bool
+	quick      bool
+}
+
 var (
-	audioQueue  chan string
+	audioQueue  chan audioJob
 	queuedAudio sync.Map
+)
+
+// Quick-scan counters, reset at the start of each scanChangedFiles run and
+// reported in its summary line.
+var (
+	qcIgnored atomic.Int64
+	qcScanned atomic.Int64
+	qcUpdated atomic.Int64
+	qcErrors  atomic.Int64
 )
 
 // startAudioScanner boots the worker that processes queued files one at a time.
 // mkvpropedit edits files in place, so concurrent edits on the same file are unsafe.
 func startAudioScanner() {
-	audioQueue = make(chan string, 8192)
+	audioQueue = make(chan audioJob, 8192)
 	go func() {
-		for path := range audioQueue {
-			scanFileAudio(path)
-			queuedAudio.Delete(path)
+		for job := range audioQueue {
+			scanFileAudio(job.path, job.honorState, job.quick)
+			queuedAudio.Delete(job.path)
 		}
 	}()
 }
 
 // queueAudioScan enqueues a file for the audio scan worker, deduping paths
 // that are already queued or being processed.
-func queueAudioScan(path string) {
+func queueAudioScan(path string, honorState, quick bool) {
 	if _, loaded := queuedAudio.LoadOrStore(path, struct{}{}); loaded {
 		return
 	}
-	audioQueue <- path
+	audioQueue <- audioJob{path: path, honorState: honorState, quick: quick}
 }
 
 var (
@@ -89,6 +110,7 @@ func scanLibraryFiles() {
 
 	logf("MKV", tagLog, "Full library scan: checking %d series...", len(series))
 	count := 0
+	visited := make(map[string]bool)
 	for _, s := range series {
 		root := resolveLocalPath(s.Path)
 		if root == "" {
@@ -110,7 +132,10 @@ func scanLibraryFiles() {
 				return nil
 			}
 			if isMkvFile(path) {
-				queueAudioScan(path)
+				// Full scans ignore fingerprints (re-check everything) but
+				// still record outcomes and prune deleted files afterwards.
+				queueAudioScan(path, false, false)
+				visited[filepath.Clean(path)] = true
 				count++
 			}
 			return nil
@@ -124,7 +149,94 @@ func scanLibraryFiles() {
 		time.Sleep(200 * time.Millisecond)
 	}
 
+	if dropped, err := pruneScanState(visited); err != nil {
+		logf("MKV", tagError, "Pruning scan state: %v", err)
+	} else if dropped > 0 {
+		logf("MKV", tagLog, "Pruned %d stale scan-state entries (deleted/renamed files).", dropped)
+	}
+	noteScanEpoch()
+
 	logf("MKV", tagLog, "Full library scan: queued %d files.", count)
+}
+
+// scanChangedFiles walks every series directory like scanLibraryFiles but only
+// enqueues files the scan-state DB has not seen at their current size+mtime.
+// Unchanged files are logged as IGNORED (never SKIP) and reported in the
+// summary line. Never runs at the same time as another library scan.
+func scanChangedFiles() {
+	scanMu.Lock()
+	if scanRunning {
+		scanMu.Unlock()
+		logf("MKV", tagLog, "Library scan already running, skipping.")
+		return
+	}
+	scanRunning = true
+	scanMu.Unlock()
+	defer func() {
+		scanMu.Lock()
+		scanRunning = false
+		scanMu.Unlock()
+	}()
+
+	series, err := getSeries()
+	if err != nil {
+		logf("MKV", tagError, "Could not fetch series list: %v", err)
+		return
+	}
+
+	// honorState is decided once per run: state must exist and the preferences
+	// epoch must be current, otherwise every file is (re-)checked.
+	honorState := scanStateAvailable() && !scanEpochChanged()
+	if scanStateAvailable() && !honorState {
+		logf("MKV", tagLog, "Preferences changed since last scan, checking all files.")
+	}
+
+	qcIgnored.Store(0)
+	qcScanned.Store(0)
+	qcUpdated.Store(0)
+	qcErrors.Store(0)
+
+	logf("MKV", tagLog, "Quick scan: checking %d series...", len(series))
+	count := 0
+	for _, s := range series {
+		root := resolveLocalPath(s.Path)
+		if root == "" {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) {
+					logf("MKV", tagWarning, "Skipping %s: path does not exist (series may have no files yet).", path)
+				} else {
+					logf("MKV", tagError, "Walking %s: %v", path, err)
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if isMkvFile(path) {
+				queueAudioScan(path, honorState, true)
+				count++
+			}
+			return nil
+		})
+		if err != nil {
+			logf("MKV", tagError, "Scanning %s: %v", root, err)
+		}
+	}
+
+	for queueBusy() {
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	noteScanEpoch()
+
+	logf("MKV", tagLog, "Quick scan: checked %d files (%d unchanged, %d updated, %d errors).",
+		count, qcIgnored.Load(), qcUpdated.Load(), qcErrors.Load())
 }
 
 // queueBusy reports whether any file is still queued or being processed.
@@ -148,30 +260,69 @@ func isMkvFile(path string) bool {
 // scanFileAudio checks a single file's audio tracks and, if needed, changes the
 // default audio track to Japanese. It never remuxes: setting flag-default via
 // mkvpropedit is a header-only, in-place edit.
-func scanFileAudio(path string) {
+//
+// When honorState is set (quick scans with a current settings epoch), files
+// already seen at their current size+mtime are logged as IGNORED without
+// spawning mkvmerge. Every other outcome funnels through success/failure so
+// the scan-state DB mirrors what was logged: a failed fingerprint is never
+// recorded, so errored files are retried by the next scan.
+func scanFileAudio(path string, honorState, quick bool) {
+	key := filepath.Clean(path)
 	if !isMkvFile(path) {
 		logf("MKV", tagSkip, "%s - not a Matroska file", path)
 		return
 	}
 
-	if _, err := os.Stat(path); err != nil {
+	fi, err := os.Stat(path)
+	if err != nil {
 		logf("MKV", tagError, "%s - cannot access file: %v (check the container mounts the same media as Sonarr)", path, err)
+		// Vanished files are log-only (nothing to retry); other access
+		// failures are recorded so they show up in the errors list.
+		if !os.IsNotExist(err) {
+			recordError(key, err.Error())
+			if quick {
+				qcErrors.Add(1)
+			}
+		}
 		return
+	}
+	size, nano := fi.Size(), fi.ModTime().UnixNano()
+
+	if honorState && checkSeen(key, size, nano) {
+		qcIgnored.Add(1)
+		logf("MKV", tagIgnored, "%s - already checked, unchanged", path)
+		return
+	}
+	if quick {
+		qcScanned.Add(1)
+	}
+
+	success := func() {
+		recordSuccess(key, size, nano)
+	}
+	failure := func(msg string) {
+		recordError(key, msg)
+		if quick {
+			qcErrors.Add(1)
+		}
 	}
 
 	audio, err := identifyAudioTracks(path)
 	if err != nil {
 		logf("MKV", tagError, "%s - %v", path, err)
+		failure(err.Error())
 		return
 	}
 
 	if len(audio) == 0 {
 		logf("MKV", tagSkip, "%s - no audio tracks found", path)
+		success()
 		return
 	}
 	if len(audio) == 1 {
 		logf("MKV", tagSkip, "%s - only one audio track (%s), leaving default as-is",
 			path, langDisplay(audio[0].Properties.Language))
+		success()
 		return
 	}
 
@@ -189,6 +340,7 @@ func scanFileAudio(path string) {
 		}
 		logf("MKV", tagSkip, "%s - no preferred audio track (wanted: %s; found: %s)",
 			path, wantedDisplay(), strings.Join(langs, ", "))
+		success()
 		return
 	}
 
@@ -202,12 +354,23 @@ func scanFileAudio(path string) {
 	if alreadyDefault && len(toClear) == 0 {
 		logf("MKV", tagSkip, "%s - default audio is already a preferred language (%s)",
 			path, langDisplay(audio[jpnIdx].Properties.Language))
+		success()
 		return
 	}
 
 	if err := setDefaultAudioTrack(path, jpnIdx, toClear); err != nil {
 		logf("MKV", tagError, "%s - failed to set default audio: %v", path, err)
+		failure(err.Error())
 		return
+	}
+	// The in-place edit changes size/mtime, so re-stat: the recorded
+	// fingerprint must describe the file as it is now, not as it was.
+	if rfi, rerr := os.Stat(path); rerr == nil {
+		size, nano = rfi.Size(), rfi.ModTime().UnixNano()
+	}
+	recordSuccess(key, size, nano)
+	if quick {
+		qcUpdated.Add(1)
 	}
 	logf("MKV", tagUpdate, "%s - default audio set to %s (track a%d)",
 		path, langDisplay(audio[jpnIdx].Properties.Language), jpnIdx+1)

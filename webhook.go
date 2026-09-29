@@ -137,5 +137,6 @@ func queueResolvedAudioPath(path, relativePath string, s Series) {
 	if p == "" {
 		return
 	}
-	queueAudioScan(resolveLocalPath(p))
+	// Webhook imports are new/changed by definition, so they always scan.
+	queueAudioScan(resolveLocalPath(p), false, false)
 }
