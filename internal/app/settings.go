@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/json"
@@ -55,6 +55,8 @@ type Settings struct {
 	MkvToolsError   string `json:"mkvToolsError,omitempty"`
 	MkvMergePath    string `json:"mkvMergePath,omitempty"`
 	MkvPropeditPath string `json:"mkvPropeditPath,omitempty"`
+	// GET-only application version (computed, ignored on POST, never persisted).
+	Version string `json:"version,omitempty"`
 }
 
 // defaultAudioLanguages is the fallback set (Japanese) used when the setting is
@@ -176,13 +178,13 @@ func cleanAudioLanguages(v string) string {
 func defaultSettings() Settings {
 	allowShutdown := allowShutdownDefault(nil)
 	return Settings{
-		AllowShutdown:     &allowShutdown,
-		CronSchedule:      "0 6 * * *",
-		Port:              8080,
-		AudioLanguages:    defaultAudioLanguages,
-		MaxLogFileMB:      5,
-		NextAiringDays:    7,
-		LastAiredDays:     30,
+		AllowShutdown:  &allowShutdown,
+		CronSchedule:   "0 6 * * *",
+		Port:           8080,
+		AudioLanguages: defaultAudioLanguages,
+		MaxLogFileMB:   5,
+		NextAiringDays: 7,
+		LastAiredDays:  30,
 	}
 }
 
@@ -212,6 +214,7 @@ func normalizeSettings(s *Settings) {
 	s.MkvToolsError = ""
 	s.MkvMergePath = ""
 	s.MkvPropeditPath = ""
+	s.Version = ""
 }
 
 // cleanBaseURL trims whitespace and trailing slashes off a service URL so
@@ -346,6 +349,7 @@ func writeSettings(s Settings) error {
 	s.MkvToolsError = ""
 	s.MkvMergePath = ""
 	s.MkvPropeditPath = ""
+	s.Version = ""
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -396,6 +400,7 @@ func currentSettings() Settings {
 		MkvToolsError:      mkvErr,
 		MkvMergePath:       config.MkvMergePath,
 		MkvPropeditPath:    config.MkvPropeditPath,
+		Version:            Version,
 	}
 }
 
@@ -573,7 +578,7 @@ func sonarrRootsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg := "Could not reach Sonarr: " + err.Error()
 		if isConnectivityError(err) {
-			msg += " (the URL must resolve inside the rectifiarr container, not just your browser — use the Sonarr container/service name on a shared Docker network, or map host.docker.internal via extra_hosts)"
+			msg += " (the URL must resolve inside the rectifierr container, not just your browser — use the Sonarr container/service name on a shared Docker network, or map host.docker.internal via extra_hosts)"
 		}
 		http.Error(w, msg, http.StatusBadGateway)
 		return
@@ -625,7 +630,7 @@ func radarrRootsHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg := "Could not reach Radarr: " + err.Error()
 		if isConnectivityError(err) {
-			msg += " (the URL must resolve inside the rectifiarr container, not just your browser — use the Radarr container/service name on a shared Docker network, or map host.docker.internal via extra_hosts)"
+			msg += " (the URL must resolve inside the rectifierr container, not just your browser — use the Radarr container/service name on a shared Docker network, or map host.docker.internal via extra_hosts)"
 		}
 		http.Error(w, msg, http.StatusBadGateway)
 		return

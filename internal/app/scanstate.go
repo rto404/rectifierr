@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/binary"
@@ -33,8 +33,8 @@ import (
 // written as scans complete them.
 
 var (
-	scanDB   *bolt.DB
-	scanDBMu sync.Mutex // guards scanDBWarned only; bbolt handles its own locking
+	scanDB       *bolt.DB
+	scanDBMu     sync.Mutex // guards scanDBWarned only; bbolt handles its own locking
 	scanDBWarned bool
 )
 

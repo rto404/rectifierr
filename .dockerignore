@@ -1,8 +1,11 @@
 .git
+.github
 *.mkv
 *.mp4
 *.avi
 *.log
-rectifierr
-bin/
-builds/
+/rectifierr
+/rectifierr.conf
+/bin/
+/builds/
+/packaging/

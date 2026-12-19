@@ -1,11 +1,16 @@
-bin/
-builds/
-test.go
+# Build outputs
+/bin/
+/builds/
 /rectifierr
+
+# Local runtime files
 rectifierr.conf
 rectifierr.log
 rectifierr.log.*
 *.log
+
+# Local scratch/media files
+test.go
 *.mkv
 *.mp4
 *.avi

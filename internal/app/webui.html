@@ -25,6 +25,7 @@
     z-index: 10;
   }
   h1 { font-size: 16px; margin: 0 12px 0 0; }
+  h1 .version { font-size: 12px; font-weight: normal; color: #8b98a5; margin-left: 4px; }
   .spacer { flex: 1; }
   button {
     background: #2f81f7;
@@ -208,7 +209,7 @@
 </head>
 <body>
 <header>
-  <h1>Rectifierr</h1>
+  <h1>Rectifierr <span class="version" id="app-version"></span></h1>
   <button id="btn-scan">Scan Series</button>
   <button id="btn-scan-files">Scan Files</button>
   <button id="btn-scan-changed">Quick Scan</button>
@@ -1579,6 +1580,8 @@
     try {
       const res = await fetch('/api/settings');
       const s = await res.json();
+      const version = document.getElementById('app-version');
+      if (version && s.version) version.textContent = 'v' + s.version;
       cachedAllowShutdown = (s.allowShutdown !== false);
       if (cachedAllowShutdown) shut.style.display = '';
       const sonarrNeeds = !s.sonarrSameMachine && (s.pathMappings || []).length === 0;

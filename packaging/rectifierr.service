@@ -1,6 +1,6 @@
 # Rectifierr background service (user instance): runs headless, no browser.
-# Install: mkdir -p ~/.config/systemd/user && cp rectifiarr.service ~/.config/systemd/user/
-#          systemctl --user daemon-reload && systemctl --user enable --now rectifiarr
+# Install: mkdir -p ~/.config/systemd/user && cp rectifierr.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now rectifierr
 # Open the UI in a browser at http://localhost:8080 (or double-click the
 # .desktop launcher, which attaches to this running instance).
 [Unit]
