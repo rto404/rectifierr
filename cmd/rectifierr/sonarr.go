@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 )
 
 type QualityProfile struct {
@@ -43,7 +45,23 @@ func doRequest(method string, url string, apikey string, payload any) ([]byte, e
 		return nil, fmt.Errorf("Unexpected status code: %d", resp.StatusCode)
 	}
 
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("Failed to read response: %w", err)
+	}
+	// A 200 with an HTML body means we reached *something* that isn't the
+	// *arr API (wrong port/app, reverse-proxy login page, url base, Plex's
+	// XML, …). Say so plainly instead of leaking a JSON syntax error.
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '<' {
+		ct := resp.Header.Get("Content-Type")
+		if ct == "" {
+			ct = "unknown content type"
+		}
+		return nil, fmt.Errorf("Unexpected HTML response from %s %s (HTTP %d, %s) — not the *arr API; check the URL (wrong port or app? reverse-proxy login page? url base?)",
+			method, url, resp.StatusCode, ct)
+	}
+
+	return data, nil
 }
 
 func getQualityProfiles() ([]QualityProfile, error) {
@@ -82,6 +100,85 @@ func getSeriesByID(id int) (Series, error) {
 
 type rootFolder struct {
 	Path string `json:"path"`
+}
+
+// webhookInfo is one Webhook-type notification configured in Sonarr/Radarr:
+// its target URL, whether that URL points at this app, and which event
+// toggles are on (raw `on*` keys, e.g. onDownload/onRename/onSeriesAdd).
+type webhookInfo struct {
+	Name   string   `json:"name"`
+	URL    string   `json:"url"`
+	Ours   bool     `json:"ours"`
+	Events []string `json:"events"`
+}
+
+// getWebhookNotifications lists the Webhook implementations in a service's
+// notification settings (Sonarr and Radarr share the /api/v3/notification
+// shape: `implementation` names the type, `fields` holds the URL, top-level
+// `on*` booleans are the event toggles). Decoding is generic so version
+// differences in toggle names can't break it.
+func getWebhookNotifications(base, key string) ([]webhookInfo, error) {
+	data, err := doRequest("GET", strings.TrimRight(base, "/")+"/api/v3/notification", key, nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]webhookInfo, 0, len(raw))
+	for _, m := range raw {
+		impl, _ := m["implementation"].(string)
+		if !strings.EqualFold(impl, "Webhook") {
+			if in, _ := m["implementationName"].(string); !strings.EqualFold(in, "Webhook") {
+				continue
+			}
+		}
+		name, _ := m["name"].(string)
+		url := ""
+		if fields, ok := m["fields"].([]any); ok {
+			for _, f := range fields {
+				fm, ok := f.(map[string]any)
+				if !ok {
+					continue
+				}
+				if n, _ := fm["name"].(string); strings.EqualFold(n, "url") {
+					url, _ = fm["value"].(string)
+					break
+				}
+			}
+		}
+		var events []string
+		for k, v := range m {
+			if on, ok := v.(bool); ok && on && len(k) > 2 && k[0] == 'o' && k[1] == 'n' {
+				events = append(events, k)
+			}
+		}
+		sort.Strings(events)
+		out = append(out, webhookInfo{
+			Name:   name,
+			URL:    strings.TrimSpace(url),
+			Ours:   webhookURLIsOurs(url),
+			Events: events,
+		})
+	}
+	return out, nil
+}
+
+// webhookURLIsOurs reports whether a configured webhook URL targets this app:
+// the path (ignoring query/fragment and trailing slashes) ends in /webhook.
+// The host can't be matched — Sonarr sees this app under a different address
+// (container name, LAN IP, …) than the browser does.
+func webhookURLIsOurs(u string) bool {
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return false
+	}
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	u = strings.TrimRight(u, "/")
+	return strings.HasSuffix(strings.ToLower(u), "/webhook")
 }
 
 // getRootFolders returns Sonarr's configured root folder paths (absolute), used

@@ -1,6 +1,7 @@
 bin/
+builds/
 test.go
-rectifierr
+/rectifierr
 rectifierr.conf
 rectifierr.log
 rectifierr.log.*

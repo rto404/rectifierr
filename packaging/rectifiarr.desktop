@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rectifierr
+Comment=Sonarr series-type fixer and MKV audio-track scanner
+Exec=/usr/local/bin/rectifierr
+Terminal=false
+Categories=Utility;
+StartupWMClass=rectifierr

@@ -37,6 +37,15 @@
   }
   button:disabled { background: #4b5563; cursor: default; }
   button.ghost { background: transparent; border: 1px solid #3a434f; }
+  button.power { background: transparent; border: 1px solid #5a2b2b; color: #f05555; padding: 6px 10px; line-height: 0; }
+  button.power:hover { background: #3a1d1d; }
+  button.power svg { width: 14px; height: 14px; }
+  #path-warning { background: #3a2b12; border: 1px solid #8a6d1c; color: #e8c547; padding: 8px 12px; margin: 8px 12px 0; border-radius: 4px; font-size: 13px; }
+  #path-warning a { color: #f0d060; }
+  #mkv-warning { background: #3a2b12; border: 1px solid #8a6d1c; color: #e8c547; padding: 8px 12px; margin: 8px 12px 0; border-radius: 4px; font-size: 13px; }
+  #mkv-warning a { color: #f0d060; }
+  .modal .hint.mkv-ok { color: #7ee787; }
+  .modal .hint.mkv-missing { color: #a68b3f; }
   select {
     background: #1a1f26;
     color: #d0d6dd;
@@ -123,6 +132,29 @@
   #radarr-mappings-table tr.map-stale input { border-color: #e3b341; }
   #radarr-mappings-table input.map-sonarr[readonly] { opacity: 0.75; }
   .map-row-actions { display: flex; gap: 6px; align-items: center; }
+  .sec-head { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
+  .sec-head h3 { margin: 0; font-size: 14px; color: #d0d6dd; }
+  .sec-head .spacer { flex: 1; }
+  .conn-status { font-size: 12px; color: #8b98a5; }
+  .conn-status.ok { color: #7ee787; }
+  .conn-status.err { color: #f85149; }
+  .map-mode { background: #111418; border: 1px solid #2a323c; border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  /* Specificity beats `.modal label` (column flex) so the box stays on one line. */
+  .modal label.map-direct { flex-direction: row; gap: 8px; align-items: flex-start; font-size: 13px; color: #d0d6dd; cursor: pointer; }
+  .modal label.map-direct input { margin-top: 2px; accent-color: #238636; flex: none; }
+  .map-offer { font-size: 12px; color: #7ee787; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #path-mappings-wrap.direct, #radarr-mappings-wrap.direct { opacity: 0.55; }
+  .has-tip { position: relative; cursor: help; }
+  .tip-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border: 1px solid #2a323c; border-radius: 50%; font-size: 10px; font-style: normal; color: #8b98a5; margin-left: 5px; vertical-align: 1px; }
+  .tip-text { display: none; position: absolute; left: 0; top: 100%; z-index: 10; width: 280px; background: #202733; border: 1px solid #2a323c; border-radius: 6px; padding: 8px 10px; margin-top: 5px; font-size: 12px; font-weight: normal; color: #d0d6dd; }
+  .has-tip:hover .tip-text { display: block; }
+  .modal .hint.roots-missing { color: #a68b3f; }
+  #browse-list { display: flex; flex-direction: column; gap: 2px; max-height: 40vh; overflow-y: auto; }
+  #browse-list button { text-align: left; background: transparent; border: none; color: #d0d6dd; padding: 6px 8px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 13px; }
+  #browse-list button:hover { background: #293142; }
+  .path-row { display: flex; gap: 6px; align-items: center; }
+  .path-row input { flex: 1; min-width: 0; }
+  .path-row button { flex: none; }
   #mappings-table input {
     width: 100%;
     background: #111418;
@@ -202,7 +234,10 @@
   <button class="ghost mini" id="btn-exp-all">Expand All</button>
   <div class="spacer"></div>
   <button class="ghost" id="btn-settings">Settings</button>
+  <button class="power" id="btn-shutdown" style="display:none" title="Shut down Rectifierr"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg></button>
 </header>
+<div id="path-warning" style="display:none">&#9888; No path mappings configured — Sonarr/Radarr file paths will be used unchanged and scans may find nothing. Open <a href="#" id="path-warning-settings">Settings</a> to map them.</div>
+<div id="mkv-warning" style="display:none">&#9888; MKVToolNix not found (<span id="mkv-warning-tools">mkvmerge/mkvpropedit</span>) — audio scans will fail. Open <a href="#" id="mkv-warning-settings">Settings</a> to install it or set the portable folder, or <a href="#" id="mkv-warning-ignore">ignore</a>.</div>
 
 <pre id="logs">Loading...</pre>
 <button id="btn-bottom">Scroll to bottom</button>
@@ -210,16 +245,21 @@
 <div class="overlay" id="settings-overlay">
   <div class="modal">
     <h2>Settings</h2>
-    <div id="media-path-wrap">
-      <label>Media path (legacy single-folder mode; ignored for mapped roots)
-        <input id="set-media-path" placeholder="/media" autocomplete="off">
-      </label>
+    <div class="sec-head"><h3>Sonarr</h3><span class="spacer"></span><span class="conn-status" id="sonarr-conn-status"></span><button class="ghost mini" id="btn-test-sonarr" type="button">Test connection</button></div>
+    <div class="hint" id="sonarr-webhook-status" style="display:none"></div>
+    <label>Sonarr URL
+      <input id="set-url" placeholder="http://sonarr:8989" autocomplete="off">
+    </label>
+    <label>Sonarr API Key
+      <input id="set-key" placeholder="..." autocomplete="off">
+    </label>
+    <div class="map-mode">
+      <label class="map-direct"><input type="checkbox" id="set-sonarr-direct"><span>Sonarr and Rectifiarr on same machine</span></label>
+      <div class="map-offer" id="sonarr-direct-offer" style="display:none"><span>Everything Sonarr reports is reachable from here.</span><button class="ghost mini" id="btn-sonarr-direct" type="button">Use paths directly</button></div>
     </div>
-    <h3>Sonarr</h3>
     <div id="path-mappings-wrap">
-      <span class="map-label">Path mappings (Sonarr root &rarr; local folder)</span>
-      <div class="hint">Rows are auto-built from Sonarr's root folders — just pick the local folder for each. Longest prefix wins; leave local blank to skip a root. Empty table = legacy media-path mode above.</div>
-      <div class="hint" id="sonarr-roots-hint"></div>
+      <span class="map-label has-tip">Map Docker paths from Sonarr to Rectifiarr<i class="tip-icon">i<span class="tip-text">Rows are auto-built from Sonarr's root folders — just pick the local folder for each. Longest prefix wins; leave local blank to skip a root. Unmapped paths are used unchanged.</span></i></span>
+      <div class="hint roots-missing" id="sonarr-roots-hint" style="display:none"></div>
       <datalist id="sonarr-roots-list"></datalist>
       <datalist id="local-dirs-list"></datalist>
       <table id="mappings-table">
@@ -227,37 +267,35 @@
         <tbody id="mappings-body"></tbody>
       </table>
       <div class="map-row-actions">
-        <button class="ghost mini" id="btn-fetch-roots" type="button">Refresh from Sonarr</button>
-        <button class="ghost mini" id="btn-add-mapping" type="button">+ Manual row</button>
+        <button class="ghost mini" id="btn-fetch-roots" type="button">Get Sonarr paths</button>
+        <button class="ghost mini" id="btn-add-mapping" type="button">+ Add path</button>
       </div>
     </div>
-    <label>Sonarr URL
-      <input id="set-url" placeholder="http://sonarr:8989" autocomplete="off">
-    </label>
-    <label>Sonarr API Key
-      <input id="set-key" placeholder="..." autocomplete="off">
-    </label>
-    <h3>Radarr (movies — MKV audio scan only)</h3>
-    <div id="radarr-mappings-wrap">
-      <span class="map-label">Path mappings (Radarr root &rarr; local folder)</span>
-      <div class="hint">Same as Sonarr above but for Radarr's root folders. Empty table falls back to the legacy media path.</div>
-      <div class="hint" id="radarr-roots-hint"></div>
-      <datalist id="radarr-roots-list"></datalist>
-      <table id="radarr-mappings-table">
-        <thead><tr><th>Radarr root</th><th>Local folder</th><th></th></tr></thead>
-        <tbody id="mappings-body-radarr"></tbody>
-      </table>
-      <div class="map-row-actions">
-        <button class="ghost mini" id="btn-fetch-roots-radarr" type="button">Refresh from Radarr</button>
-        <button class="ghost mini" id="btn-add-mapping-radarr" type="button">+ Manual row</button>
-      </div>
-    </div>
+    <div class="sec-head"><h3>Radarr (movies — MKV audio scan only)</h3><span class="spacer"></span><span class="conn-status" id="radarr-conn-status"></span><button class="ghost mini" id="btn-test-radarr" type="button">Test connection</button></div>
+    <div class="hint" id="radarr-webhook-status" style="display:none"></div>
     <label>Radarr URL (blank = disabled)
       <input id="set-radarr-url" placeholder="http://radarr:7878" autocomplete="off">
     </label>
     <label>Radarr API Key
       <input id="set-radarr-key" placeholder="..." autocomplete="off">
     </label>
+    <div class="map-mode">
+      <label class="map-direct"><input type="checkbox" id="set-radarr-direct"><span>Radarr and Rectifiarr on same machine</span></label>
+      <div class="map-offer" id="radarr-direct-offer" style="display:none"><span>Everything Radarr reports is reachable from here.</span><button class="ghost mini" id="btn-radarr-direct" type="button">Use paths directly</button></div>
+    </div>
+    <div id="radarr-mappings-wrap">
+      <span class="map-label has-tip">Map Docker paths from Radarr to Rectifiarr<i class="tip-icon">i<span class="tip-text">Rows are auto-built from Radarr's root folders — just pick the local folder for each. Longest prefix wins; leave local blank to skip a root. Unmapped paths are used unchanged.</span></i></span>
+      <div class="hint roots-missing" id="radarr-roots-hint" style="display:none"></div>
+      <datalist id="radarr-roots-list"></datalist>
+      <table id="radarr-mappings-table">
+        <thead><tr><th>Radarr root</th><th>Local folder</th><th></th></tr></thead>
+        <tbody id="mappings-body-radarr"></tbody>
+      </table>
+      <div class="map-row-actions">
+        <button class="ghost mini" id="btn-fetch-roots-radarr" type="button">Get Radarr paths</button>
+        <button class="ghost mini" id="btn-add-mapping-radarr" type="button">+ Add path</button>
+      </div>
+    </div>
     <h3>General</h3>
     <label>Target Profile (blank = all series)
       <input id="set-profile" placeholder="HD-1080p" autocomplete="off">
@@ -265,6 +303,10 @@
     <label>Cron schedule
       <input id="set-cron" placeholder="0 6 * * *" autocomplete="off">
     </label>
+    <label>Web UI port (restart required)
+      <input id="set-port" type="number" min="1" max="65535" placeholder="8080" autocomplete="off">
+    </label>
+    <div class="hint">Port the web UI and webhook listener bind to. Changing it takes effect after a restart; the PORT environment variable overrides this.</div>
     <label>Preferred audio languages (comma-separated)
       <input id="set-audio-langs" placeholder="jpn, jap, ja, jp, japanese, jajp, ja_jp, 日本語, 日本" autocomplete="off">
     </label>
@@ -277,12 +319,38 @@
     <label>Series type: days since last aired to switch to standard
       <input id="set-last-aired" type="number" min="1" placeholder="30" autocomplete="off">
     </label>
+    <div class="sec-head"><h3>MKVToolNix</h3><span class="spacer"></span><span class="conn-status" id="mkv-tools-conn"></span><button class="ghost mini" id="btn-check-tools" type="button">Check tools</button></div>
+    <label>Tools folder (optional)
+      <div class="path-row">
+        <input id="set-mkvtools-dir" placeholder="e.g. C:\tools\mkvtoolnix" autocomplete="off" list="local-dirs-list">
+        <button class="ghost" id="btn-browse-mkvtools" type="button">Browse…</button>
+      </div>
+    </label>
+    <div class="hint">Folder with mkvmerge + mkvpropedit (portable installs). Blank = auto-detect.</div>
+    <label class="map-direct"><input type="checkbox" id="set-mkvtools-hidewarn"><span>Don't warn when MKVToolNix is missing</span></label>
+    <div class="hint" id="mkv-tools-status"></div>
     <div class="hint">Config dir: standalone uses the OS user-config dir (~/.config/rectifierr on Linux); the Docker image defaults to /data (CONFIG_PATH).</div>
     <div class="hint">Save persists rectifierr.conf and applies it immediately; Load re-reads the file.</div>
     <div class="row">
       <button class="ghost" id="btn-cancel">Cancel</button>
       <button class="load" id="btn-load">Load Config</button>
       <button class="save" id="btn-save">Save &amp; Apply</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="browse-overlay">
+  <div class="modal">
+    <h2>Choose folder</h2>
+    <div class="hint" id="browse-path"></div>
+    <div class="map-row-actions">
+      <button class="ghost mini" id="btn-browse-up" type="button">↑ Up</button>
+    </div>
+    <div id="browse-list"></div>
+    <div class="hint" id="browse-status" style="display:none"></div>
+    <div class="row">
+      <button class="ghost" id="btn-browse-cancel">Cancel</button>
+      <button class="save" id="btn-browse-select">Select this folder</button>
     </div>
   </div>
 </div>
@@ -336,15 +404,13 @@
   let historyMax = 0;
   let firstLoad = true;
 
-  // Max visible body lines per collapsible segment. Counts/summaries still use
-  // the full (untruncated) body. The global 2000-entry buffer is unchanged.
+  // Max visible body lines per collapsible segment (safety cap only: the
+  // server already retains just the last 200 body lines per block).
   const MAX_BLOCK_LINES = 200;
-  // START headers ever seen client-side, so a block whose START has been
-  // evicted from the 2000-entry buffer (huge file scan) can still render its
-  // collapse tab live. Pruned to recent entries only.
-  const headerCache = new Map();
-  // START entries seen but not yet closed by an END (live/in-progress scans).
-  let pendingStarts = [];
+  // Fold descriptors from the server (`b<start-seq>` ids, stable across
+  // polls/live updates). Interior body lines are never delivered: each
+  // descriptor carries the summary counts, time bounds and display ring.
+  const blocksMap = new Map();
 
   function defaultCollapsed(headerSeq) {
     if (override !== null) return override;
@@ -369,7 +435,7 @@
       for (const n of items) {
         if (n.type === 'block') {
           ids.push(n.id);
-          walk(n.fullBody || n.body || []);
+          walk(n.displayBody || []);
         }
       }
     })(lastItems);
@@ -382,139 +448,88 @@
     render();
   }
 
-  // Client-side grouping: a line whose message matches a known task-start
-  // pattern opens a collapsible block; the matching end pattern closes it as the
-  // footer. No server-side markers involved. Scan lines carry series and movie
-  // counts ("checking 10 series, 5 movies..."); older history lines with only
-  // the series count still match.
-  const START_PAT = /(Processing \d+ series\.\.\.|Full library scan: checking .*?\.\.\.|Quick scan: checking .*?\.\.\.)$/;
-  const END_PAT = /(Finished processing \d+ series\.\.\.|Full library scan: queued \d+ files\.|Quick scan: checked \d+ files \(.*\)\.)$/;
+  // Block folding is server-driven: /api/logs delivers fold descriptors
+  // (header, end, summary counts, time bounds, last-200 display ring) and the
+  // flat entries hold only visible timeline lines. No pattern matching here.
 
   function matchesFilter(e, cat, tag) {
     return (cat === 'all' || e.category === cat) &&
       (tag === 'all' || e.tag === tag);
   }
 
-  // Build a header usable for blockLabel() when the real START line is gone
-  // (evicted from the 2000-entry buffer before this client saw it).
-  function synthesizeHeaderFromEnd(endEntry) {
-    const m = endEntry.message;
-    let msg = m;
-    const fin = m.match(/Finished processing (\d+) series/);
-    if (fin) msg = 'Processing ' + fin[1] + ' series...';
-    return {
-      seq: endEntry.seq,
-      category: endEntry.category,
-      tag: endEntry.tag,
-      message: msg,
-      time: endEntry.time,
-      synthetic: true,
-    };
-  }
-
-  // Client-side grouping over the FULL (unfiltered) buffer so Category/Tag
-  // filters can never destroy the collapse tabs: START/END detection always
-  // runs unfiltered, the filter only decides which body lines (and whether the
-  // START footer lines) are displayed. Per-block bodies are capped at
-  // MAX_BLOCK_LINES display lines; summaries count the full body.
-  function buildTree(allEntries, cat, tag) {
+  // Grouping over the visible entries plus the server fold descriptors, so
+  // Category/Tag filters can never destroy the collapse tabs: the filter only
+  // decides which ring lines (and whether the START/END lines) are displayed.
+  // Summaries and elapsed times come from the server aggregates, which cover
+  // the full body including lines that were never delivered.
+  function buildTree(allEntries, allBlocks, cat, tag) {
     const root = [];
     const stack = [];
-    const usedHeaders = new Set();
-    const curBody = () => (stack.length ? stack[stack.length - 1].body : root);
+    const byHeader = new Map();
+    const byEnd = new Map();
+    for (const b of allBlocks) {
+      byHeader.set(b.header.seq, b);
+      if (b.end) byEnd.set(b.end.seq, b);
+    }
+    const curBody = () => (stack.length ? stack[stack.length - 1].kids : root);
 
-    // Re-open scans whose START was evicted from the buffer but which are
-    // still in progress (seen live, not yet closed). Their tab stays alive and
-    // new lines keep appending to them in real time.
-    if (allEntries.length && pendingStarts.length) {
-      const firstSeq = allEntries[0].seq;
-      const present = new Set(allEntries.map(e => e.seq));
-      for (const ps of pendingStarts) {
-        if (ps.seq < firstSeq && !present.has(ps.seq) && !usedHeaders.has(ps.seq)) {
-          const b = {
-            type: 'block', id: 'b' + ps.seq, header: ps, body: [],
-            startEntry: ps, startVisible: false, evictedStart: true,
-          };
-          curBody().push(b);
-          stack.push(b);
-          usedHeaders.add(ps.seq);
-        }
-      }
+    function openBlock(desc, headerEntry) {
+      const n = {
+        type: 'block', id: desc.id, header: desc.header,
+        counts: desc.counts || {}, firstTime: desc.firstTime,
+        lastTime: desc.lastTime, hiddenCount: desc.hiddenCount || 0,
+        truncated: (desc.hiddenCount || 0) > 0,
+        kids: [], ring: desc.ring || [],
+        startEntry: headerEntry || null,
+        startVisible: !!headerEntry && !headerEntry.synthetic &&
+          matchesFilter(headerEntry, cat, tag),
+        endEntry: null, endVisible: false,
+      };
+      curBody().push(n);
+      stack.push(n);
+      return n;
     }
 
     for (const e of allEntries) {
-      if (START_PAT.test(e.message)) {
-        if (!headerCache.has(e.seq)) {
-          headerCache.set(e.seq, e);
-          if (headerCache.size > 50) {
-            const oldest = Math.min(...headerCache.keys());
-            headerCache.delete(oldest);
-          }
-        }
-        const b = {
-          type: 'block', id: 'b' + e.seq, header: e, body: [],
-          startEntry: e, startVisible: matchesFilter(e, cat, tag),
-        };
-        curBody().push(b);
-        stack.push(b);
-        usedHeaders.add(e.seq);
-      } else if (END_PAT.test(e.message)) {
-        if (stack.length) {
-          const closed = stack.pop();
-          closed.endEntry = e;
-          closed.endVisible = matchesFilter(e, cat, tag);
-          // This END line renders as a footer sibling after the block.
-          const parent = () => (stack.length ? stack[stack.length - 1].body : root);
-          if (closed.endVisible) parent().push({ type: 'line', e, endOf: closed.id });
+      if (byEnd.has(e.seq)) {
+        const desc = byEnd.get(e.seq);
+        let n = null;
+        if (stack.length && stack[stack.length - 1].id === desc.id) {
+          n = stack.pop();
         } else {
-          // Orphan END: its START was evicted from the 2000-entry buffer.
-          // Recover the tab only from a still-open (pending) START — never
-          // from an old closed scan — else synthesize one from the END line
-          // so labeling still works. Preceding root lines belong to it.
-          let hdr = null;
-          let best = -1;
-          for (const he of pendingStarts) {
-            if (he.seq < e.seq && !usedHeaders.has(he.seq) && he.seq > best) {
-              best = he.seq;
-              hdr = he;
-            }
-          }
-          if (!hdr) hdr = synthesizeHeaderFromEnd(e);
-          const b = {
-            type: 'block', id: 'b' + hdr.seq, header: hdr, body: [],
-            startEntry: hdr, startVisible: false, evictedStart: true,
-            endEntry: e, endVisible: matchesFilter(e, cat, tag),
-          };
-          let idx = root.length;
-          while (idx > 0 && root[idx - 1].type === 'line' && !root[idx - 1].endOf) idx--;
-          const moved = root.splice(idx);
-          for (const m of moved) b.body.push(m);
-          usedHeaders.add(hdr.seq);
-          root.push(b);
-          if (b.endVisible) root.push({ type: 'line', e, endOf: b.id });
+          // Orphan END (synthetic header, never a visible entry): materialize
+          // the tab at the footer position.
+          n = openBlock(desc, null);
+          stack.pop();
         }
+        n.endEntry = e;
+        n.endVisible = matchesFilter(e, cat, tag);
+        // This END line renders as a footer sibling after the block.
+        const parent = () => (stack.length ? stack[stack.length - 1].kids : root);
+        if (n.endVisible) parent().push({ type: 'line', e, endOf: n.id });
+      } else if (byHeader.has(e.seq)) {
+        openBlock(byHeader.get(e.seq), e);
       } else {
         if (matchesFilter(e, cat, tag)) curBody().push({ type: 'line', e });
       }
     }
 
-    // Per-block display cap: keep the full body for counts, render only the
-    // last MAX_BLOCK_LINES. Truncated blocks drop their START line entirely
-    // (spec) and get a "..." marker instead.
+    // Attach each block's display ring (filtered). Nested tabs and stray
+    // lines collected above stay in encounter order ahead of the ring; in the
+    // common case there is no nesting and the body is exactly the ring.
+    // Truncated blocks drop their START line entirely and get a "..." marker.
     (function finalize(items) {
       for (const n of items) {
         if (n.type !== 'block') continue;
-        finalize(n.body);
-        n.fullBody = n.body;
-        if (n.fullBody.length > MAX_BLOCK_LINES) {
-          n.truncated = true;
-          n.hiddenCount = n.fullBody.length - MAX_BLOCK_LINES;
-          n.displayBody = n.fullBody.slice(-MAX_BLOCK_LINES);
-        } else {
-          n.truncated = false;
-          n.hiddenCount = 0;
-          n.displayBody = n.fullBody;
+        const ring = [];
+        for (const re of n.ring) {
+          if (matchesFilter(re, cat, tag)) ring.push({ type: 'line', e: re });
         }
+        n.displayBody = n.kids.concat(
+          ring.length > MAX_BLOCK_LINES ? ring.slice(-MAX_BLOCK_LINES) : ring);
+        delete n.kids;
+        delete n.ring;
+        finalize(n.displayBody);
       }
     })(root);
     return { root };
@@ -557,13 +572,11 @@
     return 'Task';
   }
 
-  // "x updated, x skipped, x errors" summary over the FULL body, so the
-  // counts stay correct even when the displayed body is truncated to 200.
+  // "x updated, x skipped, x errors" summary from the server aggregates, so
+  // the counts stay correct even though the interior body lines were never
+  // delivered (truncated to the display ring).
   function blockSummary(block) {
-    const counts = {};
-    for (const c of (block.fullBody || block.body)) {
-      if (c.type === 'line') counts[c.e.tag] = (counts[c.e.tag] || 0) + 1;
-    }
+    const counts = block.counts || {};
     const parts = [];
     if (counts['UPDATE']) parts.push(counts['UPDATE'] + ' updated');
     if (counts['SKIP']) parts.push(counts['SKIP'] + ' skipped');
@@ -584,24 +597,24 @@
     return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
   }
 
-  // Elapsed wall time from the block's first to last entry (header, full
-  // filtered body, footer). Synthetic orphan headers carry the END timestamp,
-  // so they are excluded — the range then spans oldest body line to footer.
+  // Elapsed wall time from the server time bounds (header, first/last body
+  // line, footer), which cover the full body including undelivered lines.
+  // Synthetic orphan headers carry the END timestamp, so they are excluded —
+  // the range then spans oldest body line to footer.
   function blockDuration(block) {
     const times = [];
-    const push = (e) => {
-      if (!e || !e.time) return;
+    const pushTime = (t) => {
+      if (!t) return;
       // History-loaded lines use "YYYY-MM-DD HH:MM:SS"; normalize to ISO so
       // all browsers parse them the same as the RFC3339 live entries.
-      const raw = /^\d{4}-\d{2}-\d{2} /.test(e.time) ? e.time.replace(' ', 'T') : e.time;
-      const t = Date.parse(raw);
-      if (!isNaN(t)) times.push(t);
+      const raw = /^\d{4}-\d{2}-\d{2} /.test(t) ? t.replace(' ', 'T') : t;
+      const ms = Date.parse(raw);
+      if (!isNaN(ms)) times.push(ms);
     };
-    if (block.header && !block.header.synthetic) push(block.header);
-    for (const c of (block.fullBody || block.body || [])) {
-      if (c.type === 'line') push(c.e);
-    }
-    if (block.endEntry) push(block.endEntry);
+    if (block.header && !block.header.synthetic) pushTime(block.header.time);
+    pushTime(block.firstTime);
+    pushTime(block.lastTime);
+    if (block.endEntry) pushTime(block.endEntry.time);
     if (times.length < 2) return '';
     return fmtDur(Math.max(...times) - Math.min(...times));
   }
@@ -637,7 +650,7 @@
     const body = document.createElement('div');
     body.className = 'block-body';
     if (block.truncated) body.appendChild(truncatedNode(block));
-    for (const child of (block.displayBody || block.body)) {
+    for (const child of (block.displayBody || [])) {
       body.appendChild(buildNode(child));
     }
 
@@ -662,9 +675,10 @@
     const tag = document.getElementById('tag').value;
     const el = logsEl;
     el.innerHTML = '';
-    // Grouping runs on the full buffer so filters can't destroy tabs; the
-    // filter only hides body lines inside blocks.
-    const tree = buildTree(entries, cat, tag);
+    // Grouping runs on the visible entries plus the server fold descriptors
+    // so filters can't destroy tabs; the filter only hides ring lines inside
+    // blocks.
+    const tree = buildTree(entries, [...blocksMap.values()], cat, tag);
     lastItems = tree.root;
     if (tree.root.length === 0) {
       el.textContent = '(no logs)';
@@ -682,42 +696,39 @@
     try {
       const res = await fetch('/api/logs?after=' + lastSeq);
       const data = await res.json();
-      // If the server evicted lines between polls, seqs jump: any pending
-      // START older than the gap can no longer be matched reliably — drop it
-      // so it can't swallow future lines; orphan-END synthesis still recovers
-      // the tab for completed scans.
-      if (lastSeq !== 0 && data.length && data[0].seq > lastSeq + 1) {
-        pendingStarts = pendingStarts.filter(ps => ps.seq >= data[0].seq);
-      }
+      // Seq gaps are normal: folded body lines consume seqs but are never
+      // delivered (their aggregates arrive inside the block descriptors).
+      const batch = Array.isArray(data) ? data : (data.entries || []);
+      const bbatch = (!Array.isArray(data) && data.blocks) || [];
       let added = false;
-      for (const e of data) {
+      for (const e of batch) {
         if (e.seq > lastSeq) lastSeq = e.seq;
         entries.push(e);
         added = true;
-        // Remember START headers so truncated/orphan blocks keep their tab
-        // live even after the START scrolls out of the 200-line window or out
-        // of the 2000-entry buffer. Stable `b<seq>` ids keep collapse state.
-        if (START_PAT.test(e.message)) {
-          headerCache.set(e.seq, e);
-          if (headerCache.size > 50) {
-            const oldest = Math.min(...headerCache.keys());
-            headerCache.delete(oldest);
-          }
-          pendingStarts.push(e);
-        } else if (END_PAT.test(e.message) && pendingStarts.length) {
-          pendingStarts.pop();
-        }
+      }
+      // Merge fold descriptors by stable `b<seq>` id so collapse state
+      // survives live updates; updatedSeq advances lastSeq for open blocks
+      // whose newest body lines were folded away.
+      for (const b of bbatch) {
+        blocksMap.set(b.id, b);
+        if (b.updatedSeq > lastSeq) lastSeq = b.updatedSeq;
+        added = true;
       }
       if (entries.length > 2000) entries = entries.slice(-2000);
-      // Drop pending STARTs that can no longer match anything in the buffer
-      // (server already evicted their whole scan including the END).
+      // Drop closed blocks fully evicted from the visible window (mirrors the
+      // server prune); open blocks are always kept so live tabs survive.
       if (entries.length) {
         const firstSeq = entries[0].seq;
-        pendingStarts = pendingStarts.filter(ps => {
-          if (ps.seq >= firstSeq) return true;
-          return headerCache.has(ps.seq) && lastSeq - ps.seq < 10000;
-        });
-        if (pendingStarts.length > 20) pendingStarts = pendingStarts.slice(-20);
+        for (const [id, b] of blocksMap) {
+          if (!b.open && b.end && b.end.seq < firstSeq) blocksMap.delete(id);
+        }
+        if (blocksMap.size > 100) {
+          let drop = blocksMap.size - 100;
+          for (const [id, b] of blocksMap) {
+            if (drop <= 0) break;
+            if (!b.open) { blocksMap.delete(id); drop--; }
+          }
+        }
       }
       if (firstLoad && entries.length > 0) {
         historyMax = lastSeq;
@@ -749,33 +760,56 @@
     }
   }
 
-  // Last fetched mediaPathEditable flag; preserved on save so a Docker
-  // container with MEDIA_PATH_EDITABLE=false doesn't flip to editable just
-  // by saving the form while the legacy field is hidden.
-  let cachedMediaPathEditable = true;
-
   // Live Sonarr/Radarr roots for the auto-built rows (cached copy from
   // settings, refreshed only via the Refresh button, which only ever adds
-  // rows).
+  // rows). Direct-mode flags mirror the same-machine checkboxes; saved
+  // mapping tables are cached so toggling direct on/off never destroys them.
   let lastSonarrRoots = [];
   let lastRadarrRoots = [];
+  let sonarrDirect = false;
+  let radarrDirect = false;
+  let lastSonarrMappings = [];
+  let lastRadarrMappings = [];
 
   function sonarrKey(p) {
     return (p || '').replace(/\\/g, '/').replace(/\/+$/, '');
   }
 
-  function suggestLocal(root, mediaPath, rootCount) {
-    if (!mediaPath) return '';
-    if (rootCount <= 1) return mediaPath;
+  // Server-probed browse base (first of /media, /data, /, C:\ that exists on
+  // the server) used for fresh row suggestions. Separator-agnostic helpers
+  // below keep Windows-style paths Windows-style and vice versa.
+  let suggestedBase = '';
+
+  function joinLocal(base, name) {
+    if (!base) return name || '';
+    if (!name) return base;
+    const sep = base.includes('\\') ? '\\' : '/';
+    return base.replace(/[\\/]+$/, '') + sep + name;
+  }
+
+  function parentDir(p) {
+    const t = (p || '').replace(/[\\/]+$/, '');
+    const i = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\'));
+    if (i <= 0) return '';
+    let par = t.slice(0, i);
+    if (/^[A-Za-z]:$/.test(par)) par += t[i]; // keep `C:\` roots whole
+    if (par === '') par = '/'; // posix root
+    return par;
+  }
+
+  function suggestLocal(root, rootCount) {
+    if (!suggestedBase) return '';
+    if ((rootCount || 0) <= 1) return suggestedBase;
     const parts = (root || '').split(/[\\/]/).filter(Boolean);
     const base = parts.length ? parts[parts.length - 1] : '';
-    if (!base) return mediaPath;
-    return mediaPath.replace(/\/+$/, '') + '/' + base;
+    if (!base) return suggestedBase;
+    return joinLocal(suggestedBase, base);
   }
 
   function mappingRow(sonarr, local, opts) {
     opts = opts || {};
     const source = opts.source || 'Sonarr';
+    const direct = !!opts.direct;
     const tr = document.createElement('tr');
     if (opts.stale) tr.classList.add('map-stale');
     const tdS = document.createElement('td');
@@ -784,7 +818,10 @@
     inS.placeholder = source === 'Radarr' ? '/movies' : '/tv';
     inS.autocomplete = 'off';
     inS.value = sonarr || '';
-    if (opts.locked) {
+    if (direct) {
+      inS.readOnly = true;
+      inS.title = 'Direct mode — Sonarr paths are used as-is';
+    } else if (opts.locked) {
       inS.readOnly = true;
       inS.title = 'Fetched from ' + source + ' — remove the row to skip this root';
     } else {
@@ -796,9 +833,12 @@
     inL.className = 'map-local';
     inL.placeholder = source === 'Radarr' ? '/media/movies' : '/media/tv';
     inL.autocomplete = 'off';
-    inL.setAttribute('list', 'local-dirs-list');
+    if (!direct) inL.setAttribute('list', 'local-dirs-list');
     inL.value = local || '';
-    if (opts.stale) inL.title = source + ' no longer reports this root — check for a typo or remove the row';
+    if (direct) {
+      inL.readOnly = true;
+      inL.title = 'Direct mode — Sonarr paths are used as-is';
+    } else if (opts.stale) inL.title = source + ' no longer reports this root — check for a typo or remove the row';
     tdL.appendChild(inL);
     const tdX = document.createElement('td');
     const btn = document.createElement('button');
@@ -816,9 +856,23 @@
   // dialog opens (no user edits exist yet at that point).
   // Saved mappings whose remote side is no longer reported are kept below as
   // stale rows so typos can be spotted instead of silently dropped.
-  function syncMappingRows(roots, savedList, mediaPath, bodyId, source) {
+  // In direct mode the table is read-only: each reported root mirrors itself
+  // (local = Sonarr path) and stale/saved rows are hidden — the saved table
+  // is preserved server-side and restored when direct is unticked.
+  function syncMappingRows(roots, savedList, bodyId, source, direct) {
     const body = document.getElementById(bodyId || 'mappings-body');
     source = source || 'Sonarr';
+    body.innerHTML = '';
+    if (direct) {
+      const seen = new Set();
+      for (const root of (roots || [])) {
+        const k = sonarrKey(root);
+        if (!k || seen.has(k)) continue;
+        seen.add(k);
+        body.appendChild(mappingRow(root, root, { locked: true, direct: true, source: source }));
+      }
+      return;
+    }
     const typed = new Map();
     for (const tr of body.querySelectorAll('tr')) {
       const s = tr.querySelector('.map-sonarr');
@@ -837,7 +891,7 @@
       seen.add(k);
       const local = typed.has(k) ? typed.get(k)
         : saved.has(k) ? saved.get(k)
-        : suggestLocal(root, mediaPath, (roots || []).length);
+        : suggestLocal(root, (roots || []).length);
       body.appendChild(mappingRow(root, local, { locked: true, source: source }));
     }
     for (const m of (savedList || [])) {
@@ -863,9 +917,15 @@
   // never touched, reordered or removed, so an explicit Refresh can only add —
   // old mappings survive a server-side rename/removal until the user deletes
   // or saves over them. Returns the number of rows added.
-  function mergeRootsIntoTable(roots, mediaPath, bodyId, source) {
+  function mergeRootsIntoTable(roots, bodyId, source, direct) {
     const body = document.getElementById(bodyId || 'mappings-body');
     source = source || 'Sonarr';
+    if (direct) {
+      // Direct mode tables are mirrors: re-render instead of merging so a
+      // Refresh can only update the read-only rows, never add editable ones.
+      syncMappingRows(roots, [], bodyId, source, true);
+      return (roots || []).length;
+    }
     const present = new Set();
     for (const tr of body.querySelectorAll('tr')) {
       const s = tr.querySelector('.map-sonarr');
@@ -877,7 +937,7 @@
       const k = sonarrKey(root);
       if (!k || present.has(k)) continue;
       present.add(k);
-      body.appendChild(mappingRow(root, suggestLocal(root, mediaPath, (roots || []).length), { locked: true, source: source }));
+      body.appendChild(mappingRow(root, suggestLocal(root, (roots || []).length), { locked: true, source: source }));
       added++;
     }
     return added;
@@ -900,18 +960,25 @@
       opt.value = r;
       dl.appendChild(opt);
     }
+    // Success is silent (rows + connection status speak for themselves); only
+    // the missing-roots warning shows, in muted yellow, until paths load.
     if (!roots.length) {
-      hint.textContent = name + ' roots unavailable (check URL/key, then Refresh from ' + name + '). Manual rows still work.';
+      hint.textContent = name + ' roots unavailable (check URL/key, then Get ' + name + ' paths).';
+      hint.style.display = '';
       return;
     }
-    let text = name + ' reports ' + roots.length + ' root(s): ' + roots.join(', ');
-    if (added > 0) text += ' (+' + added + ' new row(s) added, nothing removed)';
-    hint.textContent = text;
+    hint.textContent = '';
+    hint.style.display = 'none';
   }
 
   // Fills the local-folder datalist from the server's filesystem so the local
-  // side is selectable, not a blind text field. Seeds with the media path, the
-  // usual Docker mounts and anything already in the table.
+  // side is selectable, not a blind text field. Seeds with the server-probed
+  // base, the reported Sonarr/Radarr roots themselves (only the ones that exist
+  // on the server contribute subfolders — remote-only roots resolve to
+  // exists:false and add nothing, so container setups are unaffected), anything
+  // already in the tables and the parent dirs of typed locals (so siblings are
+  // suggested on any OS). Unix defaults are skipped when every known base is
+  // Windows-style.
   // Token guarding against overlapping refresh runs (open + rapid Refresh
   // clicks): only the latest run may render, so interleaved fetches can't
   // append the same entries twice.
@@ -920,6 +987,7 @@
   async function refreshLocalSuggestions() {
     const dl = document.getElementById('local-dirs-list');
     if (!dl) return;
+    if (sonarrDirect && radarrDirect) { dl.innerHTML = ''; return; }
     const run = ++localSuggestRun;
     const seen = new Set();
     const items = [];
@@ -928,14 +996,23 @@
       seen.add(p);
       items.push(p);
     };
-    const mediaPath = document.getElementById('set-media-path').value.trim();
+    const bases = [];
+    if (suggestedBase) bases.push(suggestedBase);
+    for (const r of [...lastSonarrRoots, ...lastRadarrRoots]) {
+      if (r && !bases.includes(r)) bases.push(r);
+    }
     for (const tr of document.querySelectorAll('#mappings-body tr, #mappings-body-radarr tr')) {
       const l = tr.querySelector('.map-local');
-      if (l && l.value.trim()) add(l.value.trim());
+      if (l && l.readOnly) continue; // direct-mode mirror rows need no suggestions
+      const v = l && l.value.trim();
+      if (!v) continue;
+      add(v);
+      const par = parentDir(v);
+      if (par && !bases.includes(par)) bases.push(par);
     }
-    const bases = [];
-    if (mediaPath) bases.push(mediaPath);
-    for (const b of ['/media', '/data']) if (!bases.includes(b)) bases.push(b);
+    if (!bases.some((b) => b.includes('\\') || /^[A-Za-z]:/.test(b))) {
+      for (const b of ['/media', '/data']) if (!bases.includes(b)) bases.push(b);
+    }
     for (const b of bases) {
       try {
         const res = await fetch('/api/local-dirs?path=' + encodeURIComponent(b));
@@ -954,6 +1031,156 @@
     }
   }
 
+  // Appends dirs to the local datalist without wiping what typing-narrowing or
+  // earlier refreshes already added.
+  function addLocalOptions(dirs) {
+    const dl = document.getElementById('local-dirs-list');
+    if (!dl) return;
+    const have = new Set([...dl.options].map((o) => o.value));
+    for (const d of (dirs || [])) {
+      if (!d || have.has(d)) continue;
+      have.add(d);
+      const opt = document.createElement('option');
+      opt.value = d;
+      dl.appendChild(opt);
+    }
+  }
+
+  // Live-narrows the local suggestions as the user types: lists the typed dir
+  // itself, or its parent when it isn't a directory yet. Debounced and
+  // additive; failures are silent. Wired via delegation so dynamically added
+  // mapping rows are covered.
+  let localLookupTimer = 0;
+  async function lookupLocalDir(path) {
+    const q = (path || '').trim();
+    if (!q) return;
+    const cands = [q, parentDir(q)].filter(Boolean);
+    for (const c of cands) {
+      try {
+        const res = await fetch('/api/local-dirs?path=' + encodeURIComponent(c));
+        if (!res.ok) continue;
+        const j = await res.json();
+        if (j.path) addLocalOptions([j.path, ...(j.dirs || [])]);
+        else addLocalOptions(j.dirs);
+        if (j.exists) break;
+      } catch (err) { /* ignore */ }
+    }
+  }
+  document.addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.classList || t.readOnly) return;
+    if (!t.classList.contains('map-local') && t.id !== 'set-mkvtools-dir') return;
+    clearTimeout(localLookupTimer);
+    const v = t.value;
+    localLookupTimer = setTimeout(() => lookupLocalDir(v), 300);
+  });
+
+  // One-click "use paths directly" offer (the middle ground between a silent
+  // auto-flip and pure manual): when a mapped service's reported roots ALL
+  // exist on the server's filesystem, the library is provably local and the
+  // offer row appears. Remote-only roots resolve to exists:false, so Docker
+  // setups never see it.
+  async function rootAccessible(root) {
+    try {
+      const res = await fetch('/api/local-dirs?path=' + encodeURIComponent(root));
+      if (!res.ok) return false;
+      const j = await res.json();
+      return !!j.exists;
+    } catch (err) { return false; }
+  }
+  async function checkDirectOffer(roots, direct, offerId, btnId, enable) {
+    const offer = document.getElementById(offerId);
+    if (!offer) return;
+    offer.style.display = 'none';
+    if (direct || !(roots || []).length) return;
+    const uniq = [...new Set(roots)].slice(0, 10);
+    for (const r of uniq) {
+      if (!await rootAccessible(r)) return;
+    }
+    offer.style.display = '';
+    const btn = document.getElementById(btnId);
+    if (btn && !btn.dataset.wired) {
+      btn.dataset.wired = '1';
+      btn.addEventListener('click', enable);
+    }
+  }
+  function checkDirectOffers() {
+    checkDirectOffer(lastSonarrRoots, sonarrDirect, 'sonarr-direct-offer', 'btn-sonarr-direct', () => {
+      document.getElementById('set-sonarr-direct').checked = true;
+      onSonarrDirectToggle();
+    });
+    checkDirectOffer(lastRadarrRoots, radarrDirect, 'radarr-direct-offer', 'btn-radarr-direct', () => {
+      document.getElementById('set-radarr-direct').checked = true;
+      onRadarrDirectToggle();
+    });
+  }
+
+  // Webhook delivery status: probes each service's notification list for a
+  // Webhook aimed at this app (/webhook path) and reports whether the event
+  // triggers this app consumes are switched on. Key variants cover *arr
+  // version differences (e.g. onMovieAdd vs onMovieAdded).
+  const webhookNeeds = {
+    Sonarr: [
+      { label: 'Download', keys: ['onDownload'] },
+      { label: 'Upgrade', keys: ['onUpgrade'] },
+      { label: 'Rename', keys: ['onRename'] },
+      { label: 'Series Add', keys: ['onSeriesAdd', 'onSeriesAdded'] },
+    ],
+    Radarr: [
+      { label: 'Download', keys: ['onDownload'] },
+      { label: 'Upgrade', keys: ['onUpgrade'] },
+      { label: 'Rename', keys: ['onRename'] },
+      { label: 'Movie Added', keys: ['onMovieAdded', 'onMovieAdd'] },
+    ],
+  };
+
+  // Suggested callback URL as seen from the browser (right for same-machine
+  // and port-mapped Docker; adjust the host when the services see this app
+  // under a different name).
+  function suggestedWebhookURL() {
+    return 'http://' + window.location.host + '/webhook';
+  }
+
+  function renderWebhookStatus(el, hooks, name) {
+    const needs = webhookNeeds[name] || [];
+    const has = (evs, keys) => keys.some((k) => (evs || []).includes(k));
+    const ours = (hooks || []).filter((h) => h.ours);
+    if (ours.length) {
+      const h = ours[0];
+      const off = needs.filter((n) => !has(h.events, n.keys));
+      if (!off.length) {
+        el.className = 'hint mkv-ok';
+        el.textContent = 'Webhook "' + h.name + '" → ' + h.url + ' (' + needs.map((n) => n.label).join(', ') + ')';
+      } else {
+        el.className = 'hint roots-missing';
+        el.textContent = 'Webhook "' + h.name + '" found but these triggers are off: ' + off.map((n) => n.label).join(', ') + ' — this app is never notified for those.';
+      }
+    } else if ((hooks || []).length) {
+      el.className = 'hint roots-missing';
+      el.textContent = hooks.length + ' webhook(s) configured, none point here — aim one at ' + suggestedWebhookURL() + '.';
+    } else {
+      el.className = 'hint roots-missing';
+      el.textContent = 'No webhook points here — ' + name + ' never notifies this app (imports/renames surface only via scans). Add a Webhook in ' + name + ' → Settings → Connect: ' + suggestedWebhookURL() + ' with ' + needs.map((n) => n.label).join(', ') + ' on.';
+    }
+    el.style.display = '';
+  }
+
+  async function refreshWebhookStatus(cfg) {
+    const el = cfg.statusId && document.getElementById(cfg.statusId);
+    if (!el) return;
+    const u = document.getElementById(cfg.urlInput).value.trim();
+    const k = document.getElementById(cfg.keyInput).value.trim();
+    const qs = new URLSearchParams();
+    if (u) qs.set('url', u);
+    if (k) qs.set('key', k);
+    try {
+      const res = await fetch(cfg.endpoint + '?' + qs.toString());
+      if (!res.ok) { el.style.display = 'none'; return; }
+      const j = await res.json();
+      renderWebhookStatus(el, j.webhooks || [], cfg.name);
+    } catch (err) { el.style.display = 'none'; }
+  }
+
   // Live-fetch roots from Sonarr/Radarr. When withTypedCreds is set, the
   // URL/key currently in the form are used (works before first save);
   // otherwise the saved config is used and the server cache is refreshed too.
@@ -962,8 +1189,11 @@
       endpoint: '/api/sonarr-roots',
       urlInput: 'set-url', keyInput: 'set-key',
       hintId: 'sonarr-roots-hint', btnId: 'btn-fetch-roots',
+      statusId: 'sonarr-conn-status',
+      webhookEndpoint: '/api/sonarr-webhooks', webhookStatusId: 'sonarr-webhook-status',
       bodyId: 'mappings-body', name: 'Sonarr',
       getRoots: () => lastSonarrRoots, setRoots: (v) => { lastSonarrRoots = v; },
+      isDirect: () => sonarrDirect,
       onMerge: (added) => updateRootsHint(added),
     }, withTypedCreds);
   }
@@ -973,14 +1203,23 @@
       endpoint: '/api/radarr-roots',
       urlInput: 'set-radarr-url', keyInput: 'set-radarr-key',
       hintId: 'radarr-roots-hint', btnId: 'btn-fetch-roots-radarr',
+      statusId: 'radarr-conn-status',
+      webhookEndpoint: '/api/radarr-webhooks', webhookStatusId: 'radarr-webhook-status',
       bodyId: 'mappings-body-radarr', name: 'Radarr',
       getRoots: () => lastRadarrRoots, setRoots: (v) => { lastRadarrRoots = v; },
+      isDirect: () => radarrDirect,
       onMerge: (added) => updateRadarrRootsHint(added),
     }, withTypedCreds);
   }
 
   async function fetchRootsLiveFor(cfg, withTypedCreds) {
     const hint = document.getElementById(cfg.hintId);
+    const status = cfg.statusId && document.getElementById(cfg.statusId);
+    const setStatus = (text, cls) => {
+      if (!status) return;
+      status.textContent = text;
+      status.className = 'conn-status' + (cls ? ' ' + cls : '');
+    };
     let url = cfg.endpoint;
     if (withTypedCreds) {
       const u = document.getElementById(cfg.urlInput).value.trim();
@@ -993,74 +1232,174 @@
     }
     const btn = document.getElementById(cfg.btnId);
     if (btn) btn.disabled = true;
+    setStatus('Testing…', '');
+    const webhookEl = cfg.webhookStatusId && document.getElementById(cfg.webhookStatusId);
+    if (webhookEl) webhookEl.style.display = 'none';
     try {
       const res = await fetch(url);
       if (!res.ok) {
         const t = await res.text().catch(() => '');
         hint.textContent = 'Fetch failed (' + res.status + '): ' + (t || 'could not reach ' + cfg.name + ' — check URL/key.');
+        hint.style.display = '';
+        setStatus('Connection failed', 'err');
         return false;
       }
       const j = await res.json();
       cfg.setRoots(j.roots || []);
-      const added = mergeRootsIntoTable(cfg.getRoots(), document.getElementById('set-media-path').value.trim(), cfg.bodyId, cfg.name);
+      const added = mergeRootsIntoTable(cfg.getRoots(), cfg.bodyId, cfg.name, cfg.isDirect && cfg.isDirect());
       cfg.onMerge(added);
       refreshLocalSuggestions();
+      checkDirectOffers();
+      refreshWebhookStatus({ endpoint: cfg.webhookEndpoint, urlInput: cfg.urlInput, keyInput: cfg.keyInput, statusId: cfg.webhookStatusId, name: cfg.name });
+      setStatus('Connected · ' + (j.roots || []).length + ' path(s)', 'ok');
       return true;
     } catch (err) {
       hint.textContent = 'Fetch failed: ' + err + ' — check URL/key.';
+      hint.style.display = '';
+      setStatus('Connection failed', 'err');
       return false;
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) btn.disabled = !!(cfg.isDirect && cfg.isDirect());
     }
+  }
+
+  // Last fetched allowShutdown flag (config-file/env only, no form field);
+  // preserved on save so a plain Settings save doesn't drop the key.
+  let cachedAllowShutdown = true;
+
+  // Asks the server for a browse starting point (first existing candidate:
+  // container mounts or drive roots on Windows) used for fresh row suggestions.
+  async function fetchLocalBase() {
+    try {
+      const res = await fetch('/api/local-dirs');
+      if (!res.ok) return;
+      const j = await res.json();
+      if (j.exists && j.path) suggestedBase = j.path;
+      if (j.dirs) addLocalOptions(j.dirs);
+    } catch (err) { /* leave blank */ }
+  }
+
+  // Direct-mode toggles: re-render that service's table read-only (mirrored)
+  // or editable (saved mappings restored from cache — toggling is
+  // non-destructive). Manual rows / Refresh are disabled and the mappings
+  // block dims in direct mode.
+  function setDirectUI(direct, wrapId, addId, fetchId) {
+    const wrap = document.getElementById(wrapId);
+    if (wrap) wrap.classList.toggle('direct', !!direct);
+    for (const id of [addId, fetchId]) {
+      const b = document.getElementById(id);
+      if (b) b.disabled = !!direct;
+    }
+  }
+  function onSonarrDirectToggle() {
+    const now = document.getElementById('set-sonarr-direct').checked;
+    if (now && !sonarrDirect) lastSonarrMappings = collectMappings('mappings-body');
+    sonarrDirect = now;
+    syncMappingRows(lastSonarrRoots, lastSonarrMappings, 'mappings-body', 'Sonarr', sonarrDirect);
+    setDirectUI(sonarrDirect, 'path-mappings-wrap', 'btn-add-mapping', 'btn-fetch-roots');
+    document.getElementById('sonarr-direct-offer').style.display = 'none';
+    refreshLocalSuggestions();
+  }
+  function onRadarrDirectToggle() {
+    const now = document.getElementById('set-radarr-direct').checked;
+    if (now && !radarrDirect) lastRadarrMappings = collectMappings('mappings-body-radarr');
+    radarrDirect = now;
+    syncMappingRows(lastRadarrRoots, lastRadarrMappings, 'mappings-body-radarr', 'Radarr', radarrDirect);
+    setDirectUI(radarrDirect, 'radarr-mappings-wrap', 'btn-add-mapping-radarr', 'btn-fetch-roots-radarr');
+    document.getElementById('radarr-direct-offer').style.display = 'none';
+    refreshLocalSuggestions();
   }
 
   async function openSettings() {
     try {
       const res = await fetch('/api/settings');
       const s = await res.json();
-      document.getElementById('set-media-path').value = s.mediaPath || '';
-      cachedMediaPathEditable = (s.mediaPathEditable === undefined || s.mediaPathEditable);
-      document.getElementById('media-path-wrap').style.display = cachedMediaPathEditable ? '' : 'none';
+      cachedAllowShutdown = (s.allowShutdown !== false);
       document.getElementById('set-url').value = s.sonarrUrl || '';
       document.getElementById('set-key').value = s.apiKey || '';
       document.getElementById('set-radarr-url').value = s.radarrUrl || '';
       document.getElementById('set-radarr-key').value = s.radarrApiKey || '';
       document.getElementById('set-profile').value = s.targetProfile || '';
       document.getElementById('set-cron').value = s.cronSchedule || '0 6 * * *';
+      document.getElementById('set-port').value = s.port || 8080;
       document.getElementById('set-audio-langs').value = s.audioLanguages || 'jpn, jap, ja, jp, japanese, jajp, ja_jp, 日本語, 日本';
       document.getElementById('set-log-mb').value = s.maxLogFileMb || 5;
       document.getElementById('set-next-airing').value = s.nextAiringDays || 7;
       document.getElementById('set-last-aired').value = s.lastAiredDays || 30;
       lastSonarrRoots = s.sonarrRoots || [];
       lastRadarrRoots = s.radarrRoots || [];
+      lastSonarrMappings = s.pathMappings || [];
+      lastRadarrMappings = s.radarrPathMappings || [];
+      sonarrDirect = !!s.sonarrSameMachine;
+      radarrDirect = !!s.radarrSameMachine;
+      document.getElementById('set-sonarr-direct').checked = sonarrDirect;
+      document.getElementById('set-radarr-direct').checked = radarrDirect;
+      document.getElementById('set-mkvtools-dir').value = s.mkvToolsDir || '';
+      document.getElementById('set-mkvtools-hidewarn').checked = !!s.hideMkvWarning;
+      renderMkvStatus(s);
+      for (const id of ['sonarr-conn-status', 'radarr-conn-status', 'mkv-tools-conn']) {
+        const st = document.getElementById(id);
+        if (st) { st.textContent = ''; st.className = 'conn-status'; }
+      }
+      await fetchLocalBase();
       // Auto-build rows once from the cached roots + saved mappings so the
       // user just picks locals. No background refresh here: the table only
       // changes when Refresh is clicked, so old mappings are never
       // restructured out from under the user when the server changes.
-      syncMappingRows(lastSonarrRoots, s.pathMappings || [], s.mediaPath || '', 'mappings-body', 'Sonarr');
+      syncMappingRows(lastSonarrRoots, lastSonarrMappings, 'mappings-body', 'Sonarr', sonarrDirect);
+      setDirectUI(sonarrDirect, 'path-mappings-wrap', 'btn-add-mapping', 'btn-fetch-roots');
       updateRootsHint();
-      syncMappingRows(lastRadarrRoots, s.radarrPathMappings || [], s.mediaPath || '', 'mappings-body-radarr', 'Radarr');
+      syncMappingRows(lastRadarrRoots, lastRadarrMappings, 'mappings-body-radarr', 'Radarr', radarrDirect);
+      setDirectUI(radarrDirect, 'radarr-mappings-wrap', 'btn-add-mapping-radarr', 'btn-fetch-roots-radarr');
       updateRadarrRootsHint();
       refreshLocalSuggestions();
+      checkDirectOffers();
+      refreshWebhookStatus({ endpoint: '/api/sonarr-webhooks', urlInput: 'set-url', keyInput: 'set-key', statusId: 'sonarr-webhook-status', name: 'Sonarr' });
+      refreshWebhookStatus({ endpoint: '/api/radarr-webhooks', urlInput: 'set-radarr-url', keyInput: 'set-radarr-key', statusId: 'radarr-webhook-status', name: 'Radarr' });
+      settingsSnapshot = JSON.stringify(currentForm());
     } catch (err) { /* ignore */ }
     document.getElementById('settings-overlay').classList.add('open');
   }
   function closeSettings() {
     document.getElementById('settings-overlay').classList.remove('open');
   }
+  // Snapshot of the form as last opened/saved, for the unsaved-changes
+  // prompt. Compared via currentForm(), which only reads the DOM.
+  let settingsSnapshot = '';
+  function settingsDirty() {
+    try {
+      return JSON.stringify(currentForm()) !== settingsSnapshot;
+    } catch (err) { return false; }
+  }
+  function attemptCloseSettings() {
+    if (settingsDirty() && !confirm('You have unsaved changes. Close without saving?')) return;
+    closeSettings();
+  }
 
   function currentForm() {
+    const sonarrWasDirect = sonarrDirect;
+    const radarrWasDirect = radarrDirect;
+    sonarrDirect = document.getElementById('set-sonarr-direct').checked;
+    radarrDirect = document.getElementById('set-radarr-direct').checked;
+    // Direct mode tables are read-only mirrors — submit the cached saved
+    // tables so toggling direct on/off never destroys stored mappings.
+    if (!sonarrWasDirect && sonarrDirect) lastSonarrMappings = collectMappings('mappings-body');
+    if (!radarrWasDirect && radarrDirect) lastRadarrMappings = collectMappings('mappings-body-radarr');
     return {
-      mediaPath: document.getElementById('set-media-path').value,
-      mediaPathEditable: cachedMediaPathEditable,
-      pathMappings: collectMappings('mappings-body'),
+      allowShutdown: cachedAllowShutdown,
+      pathMappings: sonarrDirect ? lastSonarrMappings : collectMappings('mappings-body'),
+      sonarrSameMachine: sonarrDirect,
       sonarrUrl: document.getElementById('set-url').value,
       apiKey: document.getElementById('set-key').value,
       radarrUrl: document.getElementById('set-radarr-url').value,
       radarrApiKey: document.getElementById('set-radarr-key').value,
-      radarrPathMappings: collectMappings('mappings-body-radarr'),
+      radarrPathMappings: radarrDirect ? lastRadarrMappings : collectMappings('mappings-body-radarr'),
+      radarrSameMachine: radarrDirect,
+      mkvToolsDir: document.getElementById('set-mkvtools-dir').value,
+      hideMkvWarning: document.getElementById('set-mkvtools-hidewarn').checked,
       targetProfile: document.getElementById('set-profile').value,
       cronSchedule: document.getElementById('set-cron').value || '0 6 * * *',
+      port: parseInt(document.getElementById('set-port').value, 10) || 8080,
       audioLanguages: document.getElementById('set-audio-langs').value,
       maxLogFileMb: parseInt(document.getElementById('set-log-mb').value, 10) || 5,
       nextAiringDays: parseInt(document.getElementById('set-next-airing').value, 10) || 7,
@@ -1078,6 +1417,7 @@
         body: JSON.stringify(currentForm())
       });
       status.textContent = res.ok ? 'Saved and applied.' : 'Save failed.';
+      if (res.ok) { refreshServerFlags(); updateMkvStatus(); settingsSnapshot = JSON.stringify(currentForm()); }
     } catch (err) {
       status.textContent = 'Save failed.';
     }
@@ -1085,37 +1425,251 @@
 
   async function loadConfig() {
     const status = document.getElementById('status');
+    if (settingsDirty() && !confirm('You have unsaved changes. Load config from disk anyway?')) return;
     status.textContent = 'Loading...';
     try {
       const res = await fetch('/api/settings/apply', { method: 'POST' });
       status.textContent = res.ok ? 'Config loaded.' : 'Load failed.';
-      if (res.ok) closeSettings();
+      if (res.ok) { closeSettings(); refreshServerFlags(); }
     } catch (err) {
       status.textContent = 'Load failed.';
     }
   }
 
+  async function shutdownApp() {
+    if (!confirm('Shut down Rectifierr? The web UI and scans will stop.')) return;
+    const status = document.getElementById('status');
+    status.textContent = 'Shutting down...';
+    try {
+      const res = await fetch('/api/shutdown', { method: 'POST' });
+      if (res.status === 403) status.textContent = 'Shutdown is disabled in configuration.';
+      else if (!res.ok) status.textContent = 'Shutdown failed.';
+    } catch (err) {
+      status.textContent = 'Shutting down...';
+    }
+  }
+
+  // Renders the MKVToolNix detection line in Settings from a settings payload:
+  // green with the resolved binary locations, or a muted-yellow one-liner
+  // when missing. Absent fields (older server) leave the line untouched.
+  function renderMkvStatus(s) {
+    const el = document.getElementById('mkv-tools-status');
+    if (!el || !s || s.mkvToolsOk === undefined) return;
+    if (s.mkvToolsOk) {
+      el.className = 'hint mkv-ok';
+      el.textContent = 'Found: mkvmerge at ' + (s.mkvMergePath || 'mkvmerge') +
+        ', mkvpropedit at ' + (s.mkvPropeditPath || 'mkvpropedit') + '.';
+    } else {
+      el.className = 'hint mkv-missing';
+      const missing = [];
+      if (!s.mkvMergePath) missing.push('mkvmerge');
+      if (!s.mkvPropeditPath) missing.push('mkvpropedit');
+      el.textContent = 'mkvtoolnix not found' + (missing.length > 0 && missing.length < 2 ? ' (' + missing.join('/') + ')' : '');
+    }
+  }
+
+  // "Check tools" probes the currently typed tools folder (no save needed)
+  // and refreshes the detection line plus the header readout.
+  async function checkMkvTools() {
+    const btn = document.getElementById('btn-check-tools');
+    const status = document.getElementById('mkv-tools-conn');
+    const setStatus = (text, cls) => {
+      if (!status) return;
+      status.textContent = text;
+      status.className = 'conn-status' + (cls ? ' ' + cls : '');
+    };
+    const dir = document.getElementById('set-mkvtools-dir').value.trim();
+    if (btn) btn.disabled = true;
+    setStatus('Checking…', '');
+    try {
+      const res = await fetch('/api/mkv-tools?dir=' + encodeURIComponent(dir));
+      if (!res.ok) {
+        setStatus('Check failed', 'err');
+        return;
+      }
+      const j = await res.json();
+      renderMkvStatus(j);
+      setStatus(j.mkvToolsOk ? 'Found' : 'Not found', j.mkvToolsOk ? 'ok' : 'err');
+    } catch (err) {
+      setStatus('Check failed', 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // Folder picker for the tools folder (a web page cannot open the OS
+  // native dialog for server-side paths, so this in-app browser fills that
+  // role using /api/local-dirs — it works whether the browser is local or
+  // remote). Select writes the path into the Settings input (unsaved until
+  // Save & Apply, so the dirty prompt still applies).
+  let browsePath = '';
+  function browseBaseName(p) {
+    return (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
+  }
+  async function browseLoad(path) {
+    const list = document.getElementById('browse-list');
+    const status = document.getElementById('browse-status');
+    const label = document.getElementById('browse-path');
+    status.style.display = 'none';
+    list.innerHTML = '';
+    try {
+      const res = await fetch('/api/local-dirs?path=' + encodeURIComponent(path || ''));
+      if (!res.ok) {
+        status.textContent = 'Could not list folder.';
+        status.style.display = '';
+        return;
+      }
+      const j = await res.json();
+      if (!j.exists) {
+        status.textContent = 'Folder does not exist.';
+        status.style.display = '';
+        return;
+      }
+      browsePath = j.path || '';
+      label.textContent = browsePath;
+      for (const d of (j.dirs || [])) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = browseBaseName(d);
+        b.title = d;
+        b.addEventListener('click', () => browseLoad(d));
+        list.appendChild(b);
+      }
+      if (!(j.dirs || []).length) {
+        status.textContent = 'No subfolders.';
+        status.style.display = '';
+      }
+    } catch (err) {
+      status.textContent = 'Could not list folder.';
+      status.style.display = '';
+    }
+  }
+  function openMkvBrowse() {
+    document.getElementById('browse-overlay').classList.add('open');
+    browseLoad(document.getElementById('set-mkvtools-dir').value.trim());
+  }
+  function closeMkvBrowse() {
+    document.getElementById('browse-overlay').classList.remove('open');
+  }
+
+  // Re-renders the Settings detection line after a save (POST applies
+  // immediately, so the fresh GET reflects the typed folder).
+  async function updateMkvStatus() {
+    try {
+      const res = await fetch('/api/settings');
+      if (!res.ok) return;
+      renderMkvStatus(await res.json());
+    } catch (err) { /* leave as-is */ }
+  }
+
+  // Single settings fetch driving the header flags: reveals the Shutdown
+  // button only when the server allows it (desktop builds; the Docker image
+  // seeds allowShutdown=false), shows the no-paths banner when a
+  // configured service still needs mappings, and shows the MKVToolNix banner
+  // plus guards the audio-scan buttons when the tools are missing (the series
+  // scan needs no tools and stays enabled). Services in direct
+  // (same-machine) mode never need mappings, so full direct mode hides it.
+  // Refreshed on load and after every settings save/load.
+  async function refreshServerFlags() {
+    const shut = document.getElementById('btn-shutdown');
+    const warn = document.getElementById('path-warning');
+    const mkwarn = document.getElementById('mkv-warning');
+    const scanFiles = document.getElementById('btn-scan-files');
+    const scanChanged = document.getElementById('btn-scan-changed');
+    try {
+      const res = await fetch('/api/settings');
+      const s = await res.json();
+      cachedAllowShutdown = (s.allowShutdown !== false);
+      if (cachedAllowShutdown) shut.style.display = '';
+      const sonarrNeeds = !s.sonarrSameMachine && (s.pathMappings || []).length === 0;
+      const radarrNeeds = !s.radarrSameMachine && (s.radarrPathMappings || []).length === 0;
+      warn.style.display = (sonarrNeeds && radarrNeeds) ? '' : 'none';
+      // mkvToolsOk is GET-only and always present on this server; an absent
+      // field (older server) means "unknown", never "missing". The banner
+      // stays hidden when the user opted out via the Settings checkbox (or
+      // the banner's ignore link); the audio-scan buttons stay guarded
+      // regardless since scans would still fail.
+      const mkvMissing = s.mkvToolsOk === false && !s.hideMkvWarning;
+      mkwarn.style.display = mkvMissing ? '' : 'none';
+      if (mkvMissing) {
+        const missing = [];
+        if (!s.mkvMergePath) missing.push('mkvmerge');
+        if (!s.mkvPropeditPath) missing.push('mkvpropedit');
+        document.getElementById('mkv-warning-tools').textContent = missing.join('/') || 'mkvmerge/mkvpropedit';
+      }
+      for (const b of [scanFiles, scanChanged]) {
+        if (!b) continue;
+        b.disabled = mkvMissing;
+        b.title = mkvMissing ? ('MKVToolNix not found: ' + (s.mkvToolsError || 'install it or set the tools folder in Settings.')) : '';
+      }
+    } catch (err) { /* leave flags hidden, buttons enabled */ }
+  }
+
+  document.getElementById('btn-shutdown').addEventListener('click', shutdownApp);
+  document.getElementById('path-warning-settings').addEventListener('click', (e) => { e.preventDefault(); openSettings(); });
+  document.getElementById('mkv-warning-settings').addEventListener('click', (e) => { e.preventDefault(); openSettings(); });
+  document.getElementById('mkv-warning-ignore').addEventListener('click', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/api/settings');
+      if (!res.ok) return;
+      const s = await res.json();
+      s.hideMkvWarning = true;
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(s)
+      });
+      refreshServerFlags();
+    } catch (err) { /* leave banner */ }
+  });
   document.getElementById('btn-scan').addEventListener('click', () => run({ btnId: 'btn-scan', url: '/api/job' }));
   document.getElementById('btn-scan-files').addEventListener('click', () => run({ btnId: 'btn-scan-files', url: '/api/scan-files' }));
   document.getElementById('btn-scan-changed').addEventListener('click', () => run({ btnId: 'btn-scan-changed', url: '/api/scan-changed' }));
   document.getElementById('btn-settings').addEventListener('click', openSettings);
-  document.getElementById('btn-cancel').addEventListener('click', closeSettings);
+  document.getElementById('btn-cancel').addEventListener('click', attemptCloseSettings);
+  document.getElementById('settings-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'settings-overlay') attemptCloseSettings();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (document.getElementById('browse-overlay').classList.contains('open')) { closeMkvBrowse(); return; }
+    if (document.getElementById('settings-overlay').classList.contains('open')) attemptCloseSettings();
+  });
   document.getElementById('btn-save').addEventListener('click', saveSettings);
   document.getElementById('btn-load').addEventListener('click', loadConfig);
   document.getElementById('btn-add-mapping').addEventListener('click', () => {
+    if (sonarrDirect) return;
     document.getElementById('mappings-body').appendChild(mappingRow('', '', { source: 'Sonarr' }));
   });
   document.getElementById('btn-fetch-roots').addEventListener('click', () => fetchRootsLive(true));
+  document.getElementById('btn-test-sonarr').addEventListener('click', () => fetchRootsLive(true));
   document.getElementById('btn-add-mapping-radarr').addEventListener('click', () => {
+    if (radarrDirect) return;
     document.getElementById('mappings-body-radarr').appendChild(mappingRow('', '', { source: 'Radarr' }));
   });
   document.getElementById('btn-fetch-roots-radarr').addEventListener('click', () => fetchRadarrRootsLive(true));
+  document.getElementById('btn-test-radarr').addEventListener('click', () => fetchRadarrRootsLive(true));
+  document.getElementById('btn-check-tools').addEventListener('click', checkMkvTools);
+  document.getElementById('btn-browse-mkvtools').addEventListener('click', openMkvBrowse);
+  document.getElementById('btn-browse-cancel').addEventListener('click', closeMkvBrowse);
+  document.getElementById('btn-browse-select').addEventListener('click', () => {
+    if (browsePath) document.getElementById('set-mkvtools-dir').value = browsePath;
+    closeMkvBrowse();
+  });
+  document.getElementById('btn-browse-up').addEventListener('click', () => browseLoad(parentDir(browsePath)));
+  document.getElementById('browse-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'browse-overlay') closeMkvBrowse();
+  });
+  document.getElementById('set-sonarr-direct').addEventListener('change', onSonarrDirectToggle);
+  document.getElementById('set-radarr-direct').addEventListener('change', onRadarrDirectToggle);
   document.getElementById('cat').addEventListener('change', render);
   document.getElementById('tag').addEventListener('change', render);
   document.getElementById('btn-col-all').addEventListener('click', () => setAllCollapsed(true));
   document.getElementById('btn-exp-all').addEventListener('click', () => setAllCollapsed(false));
   setInterval(poll, 2000);
   poll();
+  refreshServerFlags();
 </script>
 </body>
 </html>

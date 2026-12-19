@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,107 @@ var (
 	qcUpdated atomic.Int64
 	qcErrors  atomic.Int64
 )
+
+// exeDir returns the folder holding this binary ("" when it can't be
+// determined). Portable MKVToolNix installs dropped next to the exe are found
+// here — a bare PATH lookup would never see them.
+func exeDir() string {
+	if p, err := os.Executable(); err == nil {
+		if dir := filepath.Dir(p); dir != "" && dir != "." {
+			return dir
+		}
+	}
+	return ""
+}
+
+// isRunnable reports whether p is an existing executable file (exec-bit
+// checked on Unix; on Windows existence is enough since executability comes
+// from the extension).
+func isRunnable(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return st.Mode()&0111 != 0
+}
+
+// resolveMkvTool locates one MKVToolNix binary: the configured portable
+// folder first, then the app's own folder, then PATH. Returns the path to
+// exec plus whether it was found.
+func resolveMkvTool(name string) (string, bool) {
+	return resolveMkvToolIn(config.MkvToolsDir, name)
+}
+
+// resolveMkvToolIn is resolveMkvTool for an explicit folder, so the
+// Check-tools endpoint can probe a freshly typed path without applying it
+// (and without touching the live config, which other handlers read).
+func resolveMkvToolIn(dir, name string) (string, bool) {
+	files := []string{name}
+	if runtime.GOOS == "windows" {
+		files = []string{name + ".exe", name}
+	}
+	for _, d := range []string{dir, exeDir()} {
+		if d == "" {
+			continue
+		}
+		for _, f := range files {
+			if p := filepath.Join(d, f); isRunnable(p) {
+				return p, true
+			}
+		}
+	}
+	for _, f := range files {
+		if p, err := exec.LookPath(f); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// resolveMkvTools locates mkvmerge and mkvpropedit and records the results on
+// config for the scan worker and the settings UI. A nil error means both were
+// found; otherwise it names what's missing and where we looked.
+func resolveMkvTools() error {
+	merge, okMerge := resolveMkvTool("mkvmerge")
+	propedit, okPropedit := resolveMkvTool("mkvpropedit")
+	config.MkvMergePath, config.MkvPropeditPath = merge, propedit
+	if okMerge && okPropedit {
+		return nil
+	}
+	var missing []string
+	if !okMerge {
+		missing = append(missing, "mkvmerge")
+	}
+	if !okPropedit {
+		missing = append(missing, "mkvpropedit")
+	}
+	where := "PATH and the app's own folder"
+	if config.MkvToolsDir != "" {
+		where = fmt.Sprintf("%q, the app's own folder and PATH", config.MkvToolsDir)
+	}
+	return fmt.Errorf("%s not found (looked in %s) — install MKVToolNix or set its folder in Settings",
+		strings.Join(missing, " and "), where)
+}
+
+// mkvMergeBin / mkvPropeditBin return the resolved tool path, falling back to
+// the bare binary name when resolution hasn't run (so the exec error still
+// names the tool instead of an empty string).
+func mkvMergeBin() string {
+	if config.MkvMergePath != "" {
+		return config.MkvMergePath
+	}
+	return "mkvmerge"
+}
+
+func mkvPropeditBin() string {
+	if config.MkvPropeditPath != "" {
+		return config.MkvPropeditPath
+	}
+	return "mkvpropedit"
+}
 
 // startAudioScanner boots the worker that processes queued files one at a time.
 // mkvpropedit edits files in place, so concurrent edits on the same file are unsafe.
@@ -128,14 +230,14 @@ func scanLibraryFiles() {
 	count := 0
 	visited := make(map[string]bool)
 	for _, s := range series {
-		root := resolveLocalPath(s.Path)
+		root := resolveSonarrPath(s.Path)
 		if root == "" {
 			continue
 		}
 		count += walkScanRoot(root, s.Path, "Sonarr", visited, false, false)
 	}
 	for _, m := range movies {
-		root := resolveLocalPath(m.MoviePath())
+		root := resolveRadarrPath(m.MoviePath())
 		if root == "" {
 			continue
 		}
@@ -250,14 +352,14 @@ func scanChangedFiles() {
 	logf("MKV", tagLog, "Quick scan: checking %d series, %d movies...", len(series), len(movies))
 	count := 0
 	for _, s := range series {
-		root := resolveLocalPath(s.Path)
+		root := resolveSonarrPath(s.Path)
 		if root == "" {
 			continue
 		}
 		count += walkScanRoot(root, s.Path, "Sonarr", nil, honorState, true)
 	}
 	for _, m := range movies {
-		root := resolveLocalPath(m.MoviePath())
+		root := resolveRadarrPath(m.MoviePath())
 		if root == "" {
 			continue
 		}
@@ -413,7 +515,7 @@ func scanFileAudio(path string, honorState, quick bool) {
 
 // identifyAudioTracks runs mkvmerge to list the file's audio tracks.
 func identifyAudioTracks(path string) ([]mkvTrack, error) {
-	cmd := exec.Command("mkvmerge", "-J", path)
+	cmd := newToolCmd(mkvMergeBin(), "-J", path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -447,7 +549,7 @@ func setDefaultAudioTrack(path string, jpnIdx int, toClear []int) error {
 	}
 	args = append(args, "--edit", fmt.Sprintf("track:a%d", jpnIdx+1), "--set", "flag-default=1")
 
-	cmd := exec.Command("mkvpropedit", args...)
+	cmd := newToolCmd(mkvPropeditBin(), args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mkvpropedit failed: %v (%s)", err, strings.TrimSpace(string(out)))

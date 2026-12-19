@@ -185,7 +185,8 @@ func enqueueRenamedFiles(p WebhookPayload) {
 
 // queueResolvedAudioPath queues a file for the audio scan, preferring Sonarr's
 // full path and falling back to series path + relative path. The resolved path
-// is translated onto the configured local media folder (config.MediaPath).
+// is translated onto local storage via the Sonarr path mapping (direct mode
+// uses it verbatim; otherwise unmapped paths pass through unchanged).
 func queueResolvedAudioPath(path, relativePath string, s Series) {
 	p := path
 	if p == "" && relativePath != "" && s.Path != "" {
@@ -195,7 +196,7 @@ func queueResolvedAudioPath(path, relativePath string, s Series) {
 		return
 	}
 	// Webhook imports are new/changed by definition, so they always scan.
-	queueAudioScan(resolveLocalPath(p), false, false)
+	queueAudioScan(resolveSonarrPath(p), false, false)
 }
 
 // enqueueMovieFile resolves the imported movie file's absolute path and queues
@@ -263,7 +264,8 @@ func enqueueRenamedMovies(p WebhookPayload) {
 
 // queueResolvedMoviePath queues a Radarr file for the audio scan, preferring
 // Radarr's full path and falling back to the movie folder + relative path. The
-// resolved path is translated onto the configured local media folder.
+// resolved path is translated onto local storage via the Radarr path mapping
+// (direct mode uses it verbatim; otherwise unmapped paths pass through unchanged).
 func queueResolvedMoviePath(path, relativePath, folder string) {
 	p := path
 	if p == "" && relativePath != "" && folder != "" {
@@ -273,5 +275,5 @@ func queueResolvedMoviePath(path, relativePath, folder string) {
 		return
 	}
 	// Webhook imports are new/changed by definition, so they always scan.
-	queueAudioScan(resolveLocalPath(p), false, false)
+	queueAudioScan(resolveRadarrPath(p), false, false)
 }

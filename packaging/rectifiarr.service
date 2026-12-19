@@ -1,0 +1,17 @@
+# Rectifierr background service (user instance): runs headless, no browser.
+# Install: mkdir -p ~/.config/systemd/user && cp rectifiarr.service ~/.config/systemd/user/
+#          systemctl --user daemon-reload && systemctl --user enable --now rectifiarr
+# Open the UI in a browser at http://localhost:8080 (or double-click the
+# .desktop launcher, which attaches to this running instance).
+[Unit]
+Description=Rectifierr (Sonarr series-type fixer and MKV audio scanner)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/rectifierr
+Environment=DESKTOP_OPEN=0
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

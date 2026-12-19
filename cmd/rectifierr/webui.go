@@ -35,10 +35,20 @@ func logsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, e)
 	}
+	// Block descriptors carry the folded scan bodies (aggregates + display
+	// ring); only blocks updated since `after` are sent, so collapsed-away
+	// lines are never delivered. Open blocks are always included when fresh
+	// enough to keep live tabs streaming.
+	blocks := make([]*TaskBlock, 0)
+	for _, b := range snapshotBlocksLocked() {
+		if b.UpdatedSeq > after {
+			blocks = append(blocks, b)
+		}
+	}
 	logMutex.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
+	json.NewEncoder(w).Encode(map[string]any{"entries": out, "blocks": blocks})
 }
 
 func jobHandler(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +66,12 @@ func scanFilesHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if err := resolveMkvTools(); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
 	go scanLibraryFiles()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "started"})
@@ -64,6 +80,12 @@ func scanFilesHandler(w http.ResponseWriter, r *http.Request) {
 func scanChangedHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := resolveMkvTools(); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
 	go scanChangedFiles()

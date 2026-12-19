@@ -10,10 +10,10 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o rectifierr ./cmd/rectifier
 
 # Final Stage
 FROM alpine:3.20
-RUN apk add --no-cache mkvtoolnix && mkdir -p /data /media
+RUN apk add --no-cache mkvtoolnix && mkdir -p /data
 ENV CONFIG_PATH=/data \
     LOG_FILE=/data/rectifierr.log \
-    MEDIA_PATH=/media \
-    MEDIA_PATH_EDITABLE=false
+    DESKTOP_OPEN=false \
+    ALLOW_SHUTDOWN=false
 COPY --from=builder /app/rectifierr /rectifierr
 ENTRYPOINT ["/rectifierr"]

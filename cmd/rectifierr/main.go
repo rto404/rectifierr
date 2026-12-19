@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,27 +29,33 @@ type Config struct {
 	TargetProfile     string
 	TargetProfileId   int
 	CronSchedule      string
+	Port              int
 	AudioLanguages    string
 	LogMaxMB          int
 	NextAiringDays    int
 	LastAiredDays     int
-	MediaPath         string
-	MediaPathEditable bool
+	AllowShutdown     bool
 	RootFolders       []string
+	SonarrSameMachine bool
 	PathMappings      []PathMapping
 	RadarrURL         string
 	RadarrAPIKey      string
 	RadarrRootFolders []string
+	RadarrSameMachine bool
 	RadarrPathMapping []PathMapping
+	MkvToolsDir       string
+	HideMkvWarning    bool
+	MkvMergePath      string
+	MkvPropeditPath   string
 }
 
 var config Config
 
-// webPort (PORT) is the only always-runtime env value; everything else
-// (Sonarr URL, API key, target profile, cron schedule, media path) lives in
-// rectifierr.conf under configDir.
+// webPort is the resolved bind port: the PORT env override if set, else the
+// persisted config `port`, else 8080 (see resolveWebPort). It is decided once
+// at startup; changing the config port applies on the next start.
 var (
-	webPort string // PORT
+	webPort string // resolved from PORT / config.Port
 	croner  *cron.Cron
 )
 
@@ -104,7 +111,6 @@ func defaultLogFilePath() string {
 }
 
 func main() {
-	webPort = envOr("PORT", "8080")
 	configDir = envOr("CONFIG_PATH", defaultConfigDir())
 	logFilePath := envOr("LOG_FILE", defaultLogFilePath())
 
@@ -124,9 +130,13 @@ func main() {
 		// loaded
 	case os.IsNotExist(err):
 		hadConfig = false
-		if werr := writeSettings(defaultSettings()); werr != nil {
+		def := defaultSettings()
+		if werr := writeSettings(def); werr != nil {
 			logf("SYSTEM", tagError, "Could not create default config: %v", werr)
 		}
+		// Apply the defaults to the running config too; otherwise a first
+		// boot would run on zero values until the next restart.
+		applySettings(def)
 	default:
 		hadConfig = false
 		hadReadErr = err
@@ -154,24 +164,47 @@ func main() {
 
 	startAudioScanner()
 
+	http.HandleFunc("/webhook", webhookHandler)
+	http.HandleFunc("/", indexHandler)
+	http.HandleFunc("/api/logs", logsHandler)
+	http.HandleFunc("/api/job", jobHandler)
+	http.HandleFunc("/api/scan-files", scanFilesHandler)
+	http.HandleFunc("/api/scan-changed", scanChangedHandler)
+	http.HandleFunc("/api/scan-errors", scanErrorsHandler)
+	http.HandleFunc("/api/settings", settingsHandler)
+	http.HandleFunc("/api/settings/apply", applySettingsHandler)
+	http.HandleFunc("/api/shutdown", shutdownHandler)
+	http.HandleFunc("/api/sonarr-roots", sonarrRootsHandler)
+	http.HandleFunc("/api/radarr-roots", radarrRootsHandler)
+	http.HandleFunc("/api/sonarr-webhooks", sonarrWebhooksHandler)
+	http.HandleFunc("/api/radarr-webhooks", radarrWebhooksHandler)
+	http.HandleFunc("/api/local-dirs", localDirsHandler)
+	http.HandleFunc("/api/mkv-tools", mkvToolsHandler)
+	// Resolve the bind port now that settings are loaded: PORT env (ops
+	// override) > saved config port > 8080. Bound once here, so a port change
+	// from the UI applies on the next start, not live.
+	webPort = resolveWebPort()
+	// Bind before serving so a second copy detects the running instance:
+	// with a desktop window enabled it just opens the existing UI and exits
+	// (stacking two schedulers could concurrently mkvpropedit the same
+	// file); headless it fails fast instead of limping along without a UI.
+	ln, err := net.Listen("tcp", ":"+webPort)
+	if err != nil {
+		if desktopOpenEnabled() {
+			logf("SYSTEM", tagLog, "Port :%s is already in use; opening the running instance.", webPort)
+			openAppWindow("http://localhost:" + webPort)
+			os.Exit(0)
+		}
+		logf("SYSTEM", tagError, "Could not listen on :%s: %v", webPort, err)
+		os.Exit(1)
+	}
 	go func() {
-		http.HandleFunc("/webhook", webhookHandler)
-		http.HandleFunc("/", indexHandler)
-		http.HandleFunc("/api/logs", logsHandler)
-		http.HandleFunc("/api/job", jobHandler)
-		http.HandleFunc("/api/scan-files", scanFilesHandler)
-		http.HandleFunc("/api/scan-changed", scanChangedHandler)
-		http.HandleFunc("/api/scan-errors", scanErrorsHandler)
-		http.HandleFunc("/api/settings", settingsHandler)
-		http.HandleFunc("/api/settings/apply", applySettingsHandler)
-		http.HandleFunc("/api/sonarr-roots", sonarrRootsHandler)
-		http.HandleFunc("/api/radarr-roots", radarrRootsHandler)
-		http.HandleFunc("/api/local-dirs", localDirsHandler)
 		logf("SYSTEM", tagLog, "Web UI and webhook listener started on :%s", webPort)
-		if err := http.ListenAndServe(":"+webPort, nil); err != nil {
+		if err := http.Serve(ln, nil); err != nil {
 			logf("SYSTEM", tagError, "Web server error: %v", err)
 		}
 	}()
+	maybeOpenDesktopUI(webPort)
 
 	restartCron()
 
@@ -207,85 +240,75 @@ func restartCron() {
 	logf("SYSTEM", tagLog, "Cron scheduled with %q.", schedule)
 }
 
-// resolveLocalPath translates a Sonarr- or Radarr-reported path onto local storage.
+// resolveLocalPath translates a Sonarr- or Radarr-reported path onto local storage
+// using the explicit path-mapping tables (config.PathMappings +
+// config.RadarrPathMapping, longest prefix wins):
+// "/tv/Anime/x.mkv" with {"/tv" -> "/media/tv"} becomes
+// "/media/tv/Anime/x.mkv". An exact root match returns the local dir itself.
+// Paths with no matching mapping pass through unchanged. Comparison is
+// separator-insensitive so `C:\Media` and `C:/Media` match the same root.
 //
-// Priority:
-//  1. Explicit path mappings (config.PathMappings + config.RadarrPathMapping,
-//     longest Sonarr/Radarr-prefix wins):
-//     "/tv/Anime/x.mkv" with {"/tv" -> "/media/tv"} becomes
-//     "/media/tv/Anime/x.mkv". An exact root match returns the local dir itself.
-//  2. Legacy single-folder mode (config.MediaPath): strips Sonarr's/Radarr's actual
-//     root folder (from /api/v3/rootfolder) so the mounted media folder — the
-//     directory holding the series folders — is used directly. When no root
-//     matches, or none are known, only the top-level directory is swapped.
-//  3. No mapping configured: the path passes through unchanged.
-//
-// Mappings take precedence so split mounts (Sonarr /tv + /anime onto different
-// local dirs) can be expressed; the legacy mode is kept so old confs work
-// untouched until the user fills in the table.
+// Prefer resolveSonarrPath/resolveRadarrPath at call sites: they honor the
+// per-service direct (same-machine) flag and skip remapping entirely.
+// resolveLocalPath consults both tables and exists for shared/legacy use.
 func resolveLocalPath(src string) string {
 	if src == "" {
 		return src
 	}
-	cleaned := filepath.Clean(src)
-	if local, rel, ok := matchMapping(cleaned); ok {
+	cleaned := cleanPath(src)
+	if local, rel, ok := matchMapping(cleaned, config.PathMappings, config.RadarrPathMapping); ok {
 		if rel == "" {
-			return filepath.Clean(local)
+			return cleanPath(local)
 		}
-		return filepath.Join(local, rel)
+		return filepath.Join(cleanPath(local), rel)
 	}
-	local := config.MediaPath
-	if local == "" {
-		return src
-	}
-	rel := ""
-	matched := false
-	for _, root := range config.RootFolders {
-		r := filepath.Clean(root)
-		switch {
-		case cleaned == r:
-			matched = true
-		case strings.HasPrefix(cleaned, r+string(filepath.Separator)):
-			rel = strings.TrimPrefix(cleaned, r+string(filepath.Separator))
-			matched = true
-		}
-		if matched {
-			break
-		}
-	}
-	if !matched {
-		for _, root := range config.RadarrRootFolders {
-			r := filepath.Clean(root)
-			switch {
-			case cleaned == r:
-				matched = true
-			case strings.HasPrefix(cleaned, r+string(filepath.Separator)):
-				rel = strings.TrimPrefix(cleaned, r+string(filepath.Separator))
-				matched = true
-			}
-			if matched {
-				break
-			}
-		}
-	}
-	if !matched {
-		rel = strings.TrimPrefix(cleaned, sonarrRoot(cleaned))
-		rel = strings.TrimPrefix(rel, string(filepath.Separator))
-	}
-	return filepath.Join(local, rel)
+	return src
 }
 
-// matchMapping finds the longest explicit mapping whose Sonarr/Radarr root is
-// a prefix of (or equal to) cleaned, returning the local dir and the relative
-// remainder. Both the Sonarr and Radarr mapping tables are consulted.
-// Reports false when no mapping matches.
-func matchMapping(cleaned string) (local, rel string, ok bool) {
+// resolveSonarrPath translates a Sonarr-reported path onto local storage. In
+// direct (same-machine) mode the path is returned verbatim — no cleaning, so
+// Windows separators survive even when the binary runs elsewhere.
+func resolveSonarrPath(src string) string {
+	if src == "" || config.SonarrSameMachine {
+		return src
+	}
+	cleaned := cleanPath(src)
+	if local, rel, ok := matchMapping(cleaned, config.PathMappings); ok {
+		if rel == "" {
+			return cleanPath(local)
+		}
+		return filepath.Join(cleanPath(local), rel)
+	}
+	return src
+}
+
+// resolveRadarrPath translates a Radarr-reported path onto local storage. In
+// direct (same-machine) mode the path is returned verbatim.
+func resolveRadarrPath(src string) string {
+	if src == "" || config.RadarrSameMachine {
+		return src
+	}
+	cleaned := cleanPath(src)
+	if local, rel, ok := matchMapping(cleaned, config.RadarrPathMapping); ok {
+		if rel == "" {
+			return cleanPath(local)
+		}
+		return filepath.Join(cleanPath(local), rel)
+	}
+	return src
+}
+
+// matchMapping finds the longest explicit mapping (across the given tables)
+// whose Sonarr/Radarr root is a prefix of (or equal to) cleaned, returning
+// the local dir and the relative remainder. Reports false when no mapping
+// matches.
+func matchMapping(cleaned string, tables ...[]PathMapping) (local, rel string, ok bool) {
 	best := -1
 	consider := func(m PathMapping) {
 		if m.Sonarr == "" || m.Local == "" {
 			return
 		}
-		r := filepath.Clean(m.Sonarr)
+		r := cleanPath(m.Sonarr)
 		switch {
 		case cleaned == r:
 			if len(r) > best {
@@ -297,23 +320,10 @@ func matchMapping(cleaned string) (local, rel string, ok bool) {
 			}
 		}
 	}
-	for _, m := range config.PathMappings {
-		consider(m)
-	}
-	for _, m := range config.RadarrPathMapping {
-		consider(m)
+	for _, table := range tables {
+		for _, m := range table {
+			consider(m)
+		}
 	}
 	return local, rel, ok
-}
-
-// sonarrRoot returns the top-level directory (Sonarr root folder) of an
-// absolute path, e.g. "/tv" from "/tv/Show/Season 1/x.mkv".
-func sonarrRoot(p string) string {
-	cleaned := filepath.Clean(p)
-	rest := strings.TrimPrefix(cleaned, string(filepath.Separator))
-	idx := strings.Index(rest, string(filepath.Separator))
-	if idx == -1 {
-		return cleaned
-	}
-	return filepath.Join(string(filepath.Separator), rest[:idx])
 }
